@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { blobForFile, isMarkdown, readRelativeFile, resolveRelative } from './files.js'
+import { t } from './i18n.js'
 
 marked.use({ gfm: true, breaks: false })
 
@@ -55,7 +56,7 @@ async function drawMermaid(nodes, cancelled) {
       node.className = 'mermaid-error'
       node.replaceChildren()
       const summary = document.createElement('p')
-      summary.textContent = '이 다이어그램을 그리지 못했습니다.'
+      summary.textContent = t('diagramFail')
       const pre = document.createElement('pre')
       pre.textContent = error?.message ? `${source}\n\n${error.message}` : source
       node.append(summary, pre)
@@ -112,10 +113,10 @@ export function createReader(content, hooks) {
       content.replaceChildren()
       const title = document.createElement('p')
       title.className = 'empty-msg'
-      title.textContent = '문서를 열면 이곳에 표시됩니다.'
+      title.textContent = t('emptyTitle')
       const hint = document.createElement('p')
       hint.className = 'empty-hint'
-      hint.textContent = '손잡이를 끌면 이동하고, 두 번 클릭하면 가운데와 기본 폭으로 돌아갑니다. 가장자리로 폭을 조절합니다.'
+      hint.textContent = t('emptyHint')
       content.append(title, hint)
     },
     fail(message) {
@@ -135,7 +136,7 @@ export function createReader(content, hooks) {
         content.replaceChildren()
         const title = document.createElement('p')
         title.className = 'empty-msg'
-        title.textContent = '빈 문서입니다.'
+        title.textContent = t('emptyDoc')
         content.append(title)
         return
       }

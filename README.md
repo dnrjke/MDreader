@@ -4,6 +4,8 @@ A local Markdown reader. Open files or a folder, keep them in a playlist, and re
 
 Documents stay on your machine. The page asks the browser for permission to read the files you choose, and the small local server never sees those paths.
 
+![MDreader, with the playlist on the left and a reading column](docs/screenshot.png)
+
 ## Requirements
 
 - [Node.js](https://nodejs.org/)
@@ -28,6 +30,7 @@ npm run dev
 - Drag a row to reorder it. Star a file to keep it in Favorites. Clearing the list does not remove favorites.
 - Drag the pill on the column to move it. Drag either edge to change its width. Double-click the pill, or press Home, to center the column and restore the default width. The list can sit on the left or the right. Layout and the reading font are remembered.
 - Choose a reading font from the list: Pretendard, Gowun Dodum, Gowun Batang, or IBM Plex Sans KR.
+- The interface is English by default. **EN** on the font row switches it to Korean, and the choice is remembered.
 - Previous and next sit at the top-right of the page. Alt+Up and Alt+Down do the same.
 - **Copy**, next to Clear, puts every document in the list on the clipboard, with the file name above each one.
 - While the window is visible, an open file is reread after it changes on disk, and your scroll position stays. A folder you opened is checked the same way: new Markdown files are appended, and files that disappear are removed. A row you removed yourself stays removed.

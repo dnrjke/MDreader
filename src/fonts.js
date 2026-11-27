@@ -1,10 +1,10 @@
-const SAMPLE = '가나다라, 읽히는 문장'
+const SAMPLE = 'Aa, 가나다'
 
 export const FONT_PRESETS = [
   {
     id: 'pretendard',
     label: 'Pretendard',
-    note: '화면 고딕',
+    note: 'noteScreen',
     family: 'Pretendard, "Pretendard Variable", sans-serif',
     size: '16px',
     leading: '1.7',
@@ -13,7 +13,7 @@ export const FONT_PRESETS = [
   {
     id: 'gowun-dodum',
     label: '고운돋움',
-    note: '부드러운 본문',
+    note: 'noteSoft',
     family: '"Gowun Dodum", Pretendard, sans-serif',
     size: '17px',
     leading: '1.8',
@@ -25,7 +25,7 @@ export const FONT_PRESETS = [
   {
     id: 'gowun-batang',
     label: '고운바탕',
-    note: '긴 글 바탕',
+    note: 'noteLong',
     family: '"Gowun Batang", Pretendard, serif',
     size: '18px',
     leading: '1.85',
@@ -39,7 +39,7 @@ export const FONT_PRESETS = [
   {
     id: 'plex',
     label: 'IBM Plex Sans KR',
-    note: '또렷한 고딕',
+    note: 'noteClear',
     family: '"IBM Plex Sans KR", Pretendard, sans-serif',
     size: '16.5px',
     leading: '1.75',

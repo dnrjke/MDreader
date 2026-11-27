@@ -1,11 +1,13 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>MDreader</title>
     <script>
       try {
+        var lang = localStorage.getItem('mdreader.lang')
+        document.documentElement.lang = lang === 'ko' ? 'ko' : 'en'
         var raw = localStorage.getItem('mdreader.layout')
         if (raw) {
           var layout = JSON.parse(raw)
@@ -24,45 +26,48 @@
   <body>
     <div id="app">
       <aside id="rail">
-        <button type="button" id="rail-grip" class="move-pill" aria-label="목록 칸 이동"></button>
+        <button type="button" id="rail-grip" class="move-pill" aria-label="List pane"></button>
         <div class="rail-head">
           <div id="head-normal" class="head-row">
-            <h1>목록</h1>
+            <h1 id="rail-title">List</h1>
             <div class="head-actions">
-              <button type="button" id="copy-docs" class="text-btn" title="목록의 문서를 클립보드에 복사">복사</button>
-              <button type="button" id="clear" class="text-btn">비우기</button>
+              <button type="button" id="copy-docs" class="text-btn" title="Copy the documents in the list to the clipboard">Copy</button>
+              <button type="button" id="clear" class="text-btn">Clear</button>
             </div>
           </div>
           <div id="head-confirm" class="head-confirm" hidden>
-            <p>목록을 비웁니다. 즐겨찾기는 남습니다.</p>
+            <p id="clear-note">Clear the list. Favorites stay.</p>
             <div class="head-row">
-              <button type="button" id="clear-yes" class="text-btn danger">비우기</button>
-              <button type="button" id="clear-no" class="text-btn">취소</button>
+              <button type="button" id="clear-yes" class="text-btn danger">Clear</button>
+              <button type="button" id="clear-no" class="text-btn">Cancel</button>
             </div>
           </div>
         </div>
         <div class="rail-actions">
-          <button type="button" id="open-files">파일 열기</button>
-          <button type="button" id="open-folder">폴더 열기</button>
+          <button type="button" id="open-files">Open files</button>
+          <button type="button" id="open-folder">Open folder</button>
         </div>
         <div class="font-row">
-          <button type="button" id="font-preset" aria-haspopup="listbox" aria-expanded="false" aria-controls="font-menu">
-            <span class="font-kicker">글꼴</span>
-            <span id="font-current">Pretendard</span>
-          </button>
-          <ul id="font-menu" class="font-menu" role="listbox" hidden></ul>
+          <div class="font-picker">
+            <button type="button" id="font-preset" aria-haspopup="listbox" aria-expanded="false" aria-controls="font-menu">
+              <span class="font-kicker" id="font-kicker">Font</span>
+              <span id="font-current">Pretendard</span>
+            </button>
+            <ul id="font-menu" class="font-menu" role="listbox" hidden></ul>
+          </div>
+          <button type="button" id="lang" class="lang-btn" title="Language" aria-label="Language, English">EN</button>
         </div>
-        <div class="switch" role="tablist" aria-label="목록 종류">
+        <div class="switch" role="tablist" aria-label="Which list">
           <button type="button" id="tab-playlist" role="tab" aria-selected="true" aria-controls="list">
-            목록 <span id="count-playlist" class="count"></span>
+            <span id="label-playlist">List</span> <span id="count-playlist" class="count"></span>
           </button>
           <button type="button" id="tab-favorites" role="tab" aria-selected="false" aria-controls="list">
-            즐겨찾기 <span id="count-favorites" class="count"></span>
+            <span id="label-favorites">Favorites</span> <span id="count-favorites" class="count"></span>
           </button>
         </div>
         <div id="perm" class="perm" hidden>
-          <p>지난 문서를 다시 읽으려면 접근을 허용해 주세요.</p>
-          <button type="button" id="perm-btn">접근 허용</button>
+          <p id="perm-text">Allow access to read the documents from last time.</p>
+          <button type="button" id="perm-btn">Allow access</button>
         </div>
         <p id="list-empty" class="list-empty" hidden></p>
         <ol id="list"></ol>
@@ -79,14 +84,14 @@
       <div id="stage-wrap">
         <div id="pager" class="pager">
           <div class="pager-bar">
-            <button type="button" id="pager-prev" disabled>‹ 이전</button>
-            <button type="button" id="pager-next" disabled>다음 ›</button>
+            <button type="button" id="pager-prev" disabled>‹ Prev</button>
+            <button type="button" id="pager-next" disabled>Next ›</button>
           </div>
         </div>
         <main id="stage">
           <article id="sheet">
             <div class="grip-bar">
-              <button type="button" id="sheet-grip" class="move-pill" aria-label="본문 위치"></button>
+              <button type="button" id="sheet-grip" class="move-pill" aria-label="Page position"></button>
             </div>
             <div id="resize-w" class="resize w" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="520"></div>
             <div id="resize-e" class="resize e" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="520"></div>
@@ -104,7 +109,7 @@
     <div id="dock-guide" hidden></div>
     <div id="toast" class="toast" hidden>
       <span id="toast-msg"></span>
-      <button type="button" id="toast-btn" hidden>되돌리기</button>
+      <button type="button" id="toast-btn" hidden>Undo</button>
     </div>
     <script type="module" src="/src/main.js"></script>
   </body>

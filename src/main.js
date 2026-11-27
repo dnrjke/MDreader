@@ -15,6 +15,7 @@ import {
 import { createReader, setReaderFont } from './reader.js'
 import { loadLayout, mountLayout } from './layout.js'
 import { FONT_PRESETS, fontSample, presetById } from './fonts.js'
+import { getLang, loadLang, setLang, t } from './i18n.js'
 
 const $ = (id) => document.getElementById(id)
 
@@ -51,9 +52,17 @@ const els = {
   countFavorites: $('count-favorites'),
   tabPlaylist: $('tab-playlist'),
   tabFavorites: $('tab-favorites'),
+  lang: $('lang'),
+  railTitle: $('rail-title'),
+  clearNote: $('clear-note'),
+  fontKicker: $('font-kicker'),
+  labelPlaylist: $('label-playlist'),
+  labelFavorites: $('label-favorites'),
+  permText: $('perm-text'),
 }
 
-mountLayout(els, loadLayout())
+loadLang()
+const layoutApi = mountLayout(els, loadLayout())
 
 const store = createStore()
 const state = {
@@ -204,8 +213,8 @@ async function clearPlaylist() {
   await store.deleteEntries(removedIds)
   await saveLists()
   renderList()
-  showToast('목록을 비웠습니다.', {
-    label: '되돌리기',
+  showToast(t('cleared'), {
+    label: t('undo'),
     run: undoClear,
     onExpire: async () => {
       undo = null
@@ -286,7 +295,7 @@ async function toggleStar(id) {
     state.favorites.push(fav.id)
     state.entries.set(fav.id, fav)
     await store.putEntries([fav])
-    if (entry.ephemeralFile) notify('이 파일은 이번 실행에서만 즐겨찾기에 남습니다.')
+    if (entry.ephemeralFile) notify(t('starSession'))
   }
   await saveLists()
   renderList()
@@ -343,7 +352,7 @@ function renderRow(id, index, starred) {
   if (id === state.currentId) row.setAttribute('aria-current', 'true')
   if (fresh.has(id)) row.classList.add('is-new')
 
-  const grip = iconButton('grip', '순서 바꾸기', ICONS.grip)
+  const grip = iconButton('grip', t('reorder'), ICONS.grip)
   grip.classList.add('row-grip')
   const num = document.createElement('span')
   num.className = 'num'
@@ -356,11 +365,11 @@ function renderRow(id, index, starred) {
   sub.textContent = subOf(entry)
   const actions = document.createElement('span')
   actions.className = 'row-actions'
-  const star = iconButton('star', starred ? '즐겨찾기 해제' : '즐겨찾기', ICONS.star)
+  const star = iconButton('star', starred ? t('unstar') : t('star'), ICONS.star)
   star.setAttribute('aria-pressed', starred ? 'true' : 'false')
   actions.append(star)
   if (state.mode === 'playlist') {
-    actions.append(iconButton('remove', '목록에서 빼기', ICONS.close, 'danger'))
+    actions.append(iconButton('remove', t('remove'), ICONS.close, 'danger'))
   }
   row.append(grip, num, title, sub, actions)
   return row
@@ -387,9 +396,7 @@ async function renderList() {
   els.countPlaylist.textContent = state.playlist.length ? String(state.playlist.length) : ''
   els.countFavorites.textContent = state.favorites.length ? String(state.favorites.length) : ''
   els.listEmpty.hidden = ids.length > 0
-  els.listEmpty.textContent = state.mode === 'favorites'
-    ? '별을 누르면 여기에 남고, 목록을 비워도 지워지지 않습니다.'
-    : '목록이 비어 있습니다. 파일이나 폴더를 열면 끝에 이어 붙습니다.'
+  els.listEmpty.textContent = state.mode === 'favorites' ? t('emptyFavorites') : t('emptyList')
   els.clear.disabled = state.playlist.length === 0
   els.copyDocs.disabled = copying || state.playlist.length === 0
 
@@ -430,13 +437,13 @@ function copyOpenDocuments() {
   navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
     .then(() => pending)
     .then(({ parts, failed }) => {
-      if (failed) notify(`${parts.length}개를 복사했습니다. ${failed}개는 읽지 못했습니다.`)
-      else if (parts.length === 1) notify('문서를 클립보드에 복사했습니다.')
-      else notify(`${parts.length}개를 클립보드에 복사했습니다.`)
+      if (failed) notify(t('copyPartial', { n: parts.length, failed }))
+      else if (parts.length === 1) notify(t('copyOne'))
+      else notify(t('copyMany', { n: parts.length }))
     })
     .catch(() => pending.then(
-      ({ parts }) => notify(parts.length ? '클립보드에 복사하지 못했습니다.' : '복사할 문서를 읽지 못했습니다.'),
-      () => notify('복사할 문서를 읽지 못했습니다.'),
+      ({ parts }) => notify(parts.length ? t('copyFail') : t('copyUnread')),
+      () => notify(t('copyUnread')),
     ))
     .finally(() => {
       copying = false
@@ -445,9 +452,9 @@ function copyOpenDocuments() {
 }
 
 function messageFor(error) {
-  if (error?.name === 'NotAllowedError') return '이 문서를 읽으려면 접근을 허용해 주세요.'
-  if (error?.name === 'NotFoundError') return '파일을 찾지 못했습니다. 이름이 바뀌었거나 옮겨졌을 수 있습니다.'
-  return '문서를 열지 못했습니다.'
+  if (error?.name === 'NotAllowedError') return t('needAllow')
+  if (error?.name === 'NotFoundError') return t('missingFile')
+  return t('openFail')
 }
 
 let shown = null
@@ -544,7 +551,7 @@ async function refreshCurrent() {
     }
     if (error?.name === 'NotFoundError' && !entry.rootKey && missingNotified !== id) {
       missingNotified = id
-      notify('디스크에서 이 파일을 찾지 못했습니다. 옮겨졌거나 지워졌을 수 있습니다.')
+      notify(t('gone'))
     }
   } finally {
     refreshing = false
@@ -713,11 +720,11 @@ async function refreshFolders() {
     await gcRoots()
 
     const notes = []
-    if (added.length === 1) notes.push('목록에 1개를 넣었습니다.')
-    else if (added.length) notes.push(`목록에 ${added.length}개를 넣었습니다.`)
+    if (added.length === 1) notes.push(t('addedOne'))
+    else if (added.length) notes.push(t('addedMany', { n: added.length }))
     const removedCount = removals.length
-    if (removedCount === 1) notes.push('없어진 파일 1개를 목록에서 뺐습니다.')
-    else if (removedCount) notes.push(`없어진 파일 ${removedCount}개를 목록에서 뺐습니다.`)
+    if (removedCount === 1) notes.push(t('removedOne'))
+    else if (removedCount) notes.push(t('removedMany', { n: removedCount }))
 
     if (removedCurrent) {
       state.currentId = null
@@ -793,7 +800,7 @@ async function adoptRoot(dirHandle) {
 
 async function appendEntries(entries, { announce } = {}) {
   if (!entries.length) {
-    notify('담을 마크다운 파일이 없습니다.')
+    notify(t('noMarkdown'))
     return
   }
   for (const entry of entries) state.entries.set(entry.id, entry)
@@ -807,7 +814,7 @@ async function appendEntries(entries, { announce } = {}) {
   row?.scrollIntoView({ block: 'nearest' })
   if (!state.currentId) await openEntry(entries[0].id)
   if (announce) {
-    notify(entries.length === 1 ? '목록 끝에 넣었습니다.' : `${entries.length}개를 목록 끝에 넣었습니다.`)
+    notify(entries.length === 1 ? t('appendedOne') : t('appendedMany', { n: entries.length }))
   }
 }
 
@@ -875,12 +882,12 @@ async function ingestHandles(handles) {
     })), { announce: true })
     added = true
   }
-  if (!added) notify('담을 마크다운 파일이 없습니다.')
+  if (!added) notify(t('noMarkdown'))
 }
 
 async function openFiles() {
   if (typeof window.showOpenFilePicker !== 'function') {
-    notify('파일 열기는 Edge 또는 Chrome에서 사용할 수 있습니다.')
+    notify(t('filesNeedBrowser'))
     return
   }
   try {
@@ -897,20 +904,20 @@ async function openFiles() {
     })
     await ingestHandles(handles)
   } catch (error) {
-    if (error?.name !== 'AbortError') notify('파일을 열지 못했습니다.')
+    if (error?.name !== 'AbortError') notify(t('filesFail'))
   }
 }
 
 async function openFolder() {
   if (typeof window.showDirectoryPicker !== 'function') {
-    notify('폴더 열기는 Edge 또는 Chrome에서 사용할 수 있습니다.')
+    notify(t('folderNeedBrowser'))
     return
   }
   try {
     const dir = await window.showDirectoryPicker()
     await appendDirectory(dir)
   } catch (error) {
-    if (error?.name !== 'AbortError') notify('폴더를 열지 못했습니다.')
+    if (error?.name !== 'AbortError') notify(t('folderFail'))
   }
 }
 
@@ -1114,7 +1121,7 @@ function buildFontMenu() {
     sample.textContent = fontSample()
     const meta = document.createElement('span')
     meta.className = 'font-meta'
-    meta.textContent = `${preset.label} · ${preset.note}`
+    meta.textContent = `${preset.label} · ${t(preset.note)}`
     button.append(sample, meta)
     item.append(button)
     frag.append(item)
@@ -1134,7 +1141,37 @@ async function chooseFont(id, rerender) {
   if (rerender && state.currentId) await openEntry(state.currentId)
 }
 
-buildFontMenu()
+function applyLanguage() {
+  const code = getLang()
+  document.documentElement.lang = code
+  els.lang.textContent = code === 'ko' ? 'KO' : 'EN'
+  els.lang.title = t('langTitle')
+  els.lang.setAttribute('aria-label', t('langLabel'))
+  els.railTitle.textContent = t('railTitle')
+  els.copyDocs.textContent = t('copy')
+  els.copyDocs.title = t('copyTitle')
+  els.clear.textContent = t('clear')
+  els.clearNote.textContent = t('clearNote')
+  $('clear-yes').textContent = t('clear')
+  $('clear-no').textContent = t('cancel')
+  $('open-files').textContent = t('openFiles')
+  $('open-folder').textContent = t('openFolder')
+  els.fontKicker.textContent = t('font')
+  els.tabPlaylist.parentElement.setAttribute('aria-label', t('listKind'))
+  els.labelPlaylist.textContent = t('list')
+  els.labelFavorites.textContent = t('favorites')
+  els.permText.textContent = t('perm')
+  $('perm-btn').textContent = t('permBtn')
+  els.pagerPrev.textContent = t('prev')
+  els.pagerNext.textContent = t('next')
+  layoutApi.applyLayoutText()
+  buildFontMenu()
+  paintFontChoice(presetById(localStorage.getItem('mdreader.font') || 'pretendard'))
+  renderList()
+  if (!state.currentId) reader.clear()
+}
+
+applyLanguage()
 chooseFont(localStorage.getItem('mdreader.font') || 'pretendard', false)
 
 els.fontPreset.addEventListener('click', async () => {
@@ -1157,6 +1194,12 @@ els.fontMenu.addEventListener('click', (event) => {
 
 document.addEventListener('click', (event) => {
   if (!event.target.closest('.font-row')) closeFontMenu()
+})
+
+els.lang.addEventListener('click', () => {
+  closeFontMenu()
+  setLang(getLang() === 'en' ? 'ko' : 'en')
+  applyLanguage()
 })
 
 els.pagerPrev.addEventListener('click', () => step(-1))
@@ -1244,5 +1287,5 @@ async function boot() {
 }
 
 boot().catch(() => {
-  reader.fail('저장된 목록을 불러오지 못했습니다.')
+  reader.fail(t('loadFail'))
 })

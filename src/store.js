@@ -1,3 +1,5 @@
+import { t } from './i18n.js'
+
 const DB_NAME = 'mdreader'
 const DB_VERSION = 1
 
@@ -19,7 +21,7 @@ function txDone(tx) {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
-    tx.onabort = () => reject(tx.error || new Error('저장이 중단되었습니다.'))
+    tx.onabort = () => reject(tx.error || new Error(t('saveAbort')))
   })
 }
 

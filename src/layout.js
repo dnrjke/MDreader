@@ -1,3 +1,5 @@
+import { t } from './i18n.js'
+
 export const REFERENCE_WIDTH = 980
 export const DEFAULT_RAIL_WIDTH = 280
 const MIN_COLUMN = 520
@@ -50,10 +52,11 @@ export function mountLayout(els, initial) {
   let widthLock = null
   let moveLock = null
 
-  const moveLabel = {
-    start: '왼쪽',
-    center: '가운데',
-    end: '오른쪽',
+  function moveName(id) {
+    if (id === 'start') return t('sideLeft')
+    if (id === 'end') return t('sideRight')
+    if (id === 'center') return t('sideCenter')
+    return t('position')
   }
 
   function stageWidth() {
@@ -116,8 +119,8 @@ export function mountLayout(els, initial) {
 
   function snapWidth(raw, stageW, minW) {
     const targets = [
-      { id: 'ref', value: REFERENCE_WIDTH, label: `${REFERENCE_WIDTH} · 기본` },
-      { id: 'fill', value: stageW, label: '화면 너비' },
+      { id: 'ref', value: REFERENCE_WIDTH, label: `${REFERENCE_WIDTH} · ${t('defaultWidth')}` },
+      { id: 'fill', value: stageW, label: t('fullWidth') },
     ].filter((target) => target.value >= minW - 0.5 && target.value <= stageW + 0.5)
     if (widthLock) {
       const held = targets.find((target) => target.id === widthLock)
@@ -250,7 +253,7 @@ export function mountLayout(els, initial) {
       setAnchorFromLeft(snapped.left, free)
       apply()
       placeGuides(snapped.guide)
-      showFloater(event.clientX, event.clientY, moveLabel[snapped.guide] || '위치')
+      showFloater(event.clientX, event.clientY, moveName(snapped.guide))
     },
     end: () => {
       moveLock = null
@@ -362,7 +365,7 @@ export function mountLayout(els, initial) {
       els.dockGuide.hidden = false
       els.dockGuide.dataset.side = side
       els.dockGuide.classList.toggle('same', side === layout.railSide)
-      showFloater(event.clientX, event.clientY, side === 'left' ? '왼쪽 칸' : '오른쪽 칸')
+      showFloater(event.clientX, event.clientY, side === 'left' ? t('dockLeft') : t('dockRight'))
     },
     end: (event) => {
       const side = event.clientX < window.innerWidth / 2 ? 'left' : 'right'
@@ -390,21 +393,25 @@ export function mountLayout(els, initial) {
     },
   })
 
-  els.sheetGrip.title = '끌어서 가로 위치 이동 · 두 번 클릭하면 가운데와 기본 폭'
-  els.resizeE.title = `끌어서 폭 조절 · 두 번 클릭하면 ${REFERENCE_WIDTH}px`
-  els.resizeW.title = els.resizeE.title
-  els.railGrip.title = '끌어서 왼쪽 또는 오른쪽으로 이동 · 두 번 클릭하면 반대쪽'
-  els.railResizer.title = '끌어서 목록 폭 조절 · 두 번 클릭하면 기본 폭'
-  els.sheetGrip.setAttribute('aria-label', '본문 위치. 좌우 방향키로 옮기고, Home 키나 두 번 클릭으로 가운데와 기본 폭으로 되돌립니다.')
-  els.railGrip.setAttribute('aria-label', '목록 칸. 왼쪽 또는 오른쪽 방향키로 붙입니다. 두 번 클릭하면 반대쪽입니다.')
-  const widthLabel = `본문 폭. 좌우 방향키로 조절하고, Home 키로 ${REFERENCE_WIDTH}px입니다.`
-  els.resizeE.setAttribute('aria-label', widthLabel)
-  els.resizeW.setAttribute('aria-label', widthLabel)
-  els.railResizer.setAttribute('aria-label', '목록 폭. 좌우 방향키로 조절하고, Home 키로 기본 폭입니다.')
+  function applyLayoutText() {
+    els.sheetGrip.title = t('sheetGripTitle')
+    els.resizeE.title = t('resizeTitle', { n: REFERENCE_WIDTH })
+    els.resizeW.title = els.resizeE.title
+    els.railGrip.title = t('railGripTitle')
+    els.railResizer.title = t('railResizerTitle')
+    els.sheetGrip.setAttribute('aria-label', t('sheetGripAria'))
+    els.railGrip.setAttribute('aria-label', t('railGripAria'))
+    const widthLabel = t('widthAria', { n: REFERENCE_WIDTH })
+    els.resizeE.setAttribute('aria-label', widthLabel)
+    els.resizeW.setAttribute('aria-label', widthLabel)
+    els.railResizer.setAttribute('aria-label', t('railWidthAria'))
+  }
+
+  applyLayoutText()
 
   apply()
   document.documentElement.dataset.ready = '1'
   window.addEventListener('resize', apply)
 
-  return { apply, layout }
+  return { apply, layout, applyLayoutText }
 }

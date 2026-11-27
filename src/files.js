@@ -1,3 +1,5 @@
+import { t } from './i18n.js'
+
 const MARKDOWN = /\.(md|markdown)$/i
 
 const MIME = {
@@ -39,7 +41,7 @@ export function resolveRelative(fromPath, url) {
 
 async function getFileFromRoot(rootHandle, relativePath) {
   const parts = String(relativePath || '').split('/').filter(Boolean)
-  if (!parts.length) throw new Error('파일 경로가 없습니다.')
+  if (!parts.length) throw new Error(t('noPath'))
   let dir = rootHandle
   for (const seg of parts.slice(0, -1)) {
     dir = await dir.getDirectoryHandle(seg)
@@ -50,7 +52,7 @@ async function getFileFromRoot(rootHandle, relativePath) {
 export async function fileHandleOf(entry, roots) {
   if (entry.rootKey) {
     const root = roots.get(entry.rootKey)
-    if (!root) throw new Error('폴더 접근을 찾을 수 없습니다.')
+    if (!root) throw new Error(t('noRoot'))
     return getFileFromRoot(root.handle, entry.relativePath)
   }
   if (entry.fileHandle) return entry.fileHandle
@@ -60,7 +62,7 @@ export async function fileHandleOf(entry, roots) {
 export async function readEntryFile(entry, roots) {
   if (entry.ephemeralFile) return entry.ephemeralFile
   const handle = await fileHandleOf(entry, roots)
-  if (!handle) throw new Error('파일을 열 수 없습니다.')
+  if (!handle) throw new Error(t('noFile'))
   return handle.getFile()
 }
 
