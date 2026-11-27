@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MDreader</title>
+    <script>
+      try {
+        var raw = localStorage.getItem('mdreader.layout')
+        if (raw) {
+          var layout = JSON.parse(raw)
+          document.documentElement.dataset.rail = layout.railSide === 'right' ? 'right' : 'left'
+          if (layout.railWidth) {
+            document.documentElement.style.setProperty('--rail-width', layout.railWidth + 'px')
+          }
+        }
+      } catch (e) {}
+    </script>
+    <style>
+      html, body { height: 100%; margin: 0; background: #e7e5e4; }
+      html:not([data-ready]) #sheet { visibility: hidden; }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <aside id="rail">
+        <button type="button" id="rail-grip" class="move-pill" aria-label="목록 칸 이동"></button>
+        <div class="rail-head">
+          <div id="head-normal" class="head-row">
+            <h1>목록</h1>
+            <div class="head-actions">
+              <button type="button" id="copy-docs" class="text-btn" title="목록의 문서를 클립보드에 복사">복사</button>
+              <button type="button" id="clear" class="text-btn">비우기</button>
+            </div>
+          </div>
+          <div id="head-confirm" class="head-confirm" hidden>
+            <p>목록을 비웁니다. 즐겨찾기는 남습니다.</p>
+            <div class="head-row">
+              <button type="button" id="clear-yes" class="text-btn danger">비우기</button>
+              <button type="button" id="clear-no" class="text-btn">취소</button>
+            </div>
+          </div>
+        </div>
+        <div class="rail-actions">
+          <button type="button" id="open-files">파일 열기</button>
+          <button type="button" id="open-folder">폴더 열기</button>
+        </div>
+        <div class="font-row">
+          <button type="button" id="font-preset" aria-haspopup="listbox" aria-expanded="false" aria-controls="font-menu">
+            <span class="font-kicker">글꼴</span>
+            <span id="font-current">Pretendard</span>
+          </button>
+          <ul id="font-menu" class="font-menu" role="listbox" hidden></ul>
+        </div>
+        <div class="switch" role="tablist" aria-label="목록 종류">
+          <button type="button" id="tab-playlist" role="tab" aria-selected="true" aria-controls="list">
+            목록 <span id="count-playlist" class="count"></span>
+          </button>
+          <button type="button" id="tab-favorites" role="tab" aria-selected="false" aria-controls="list">
+            즐겨찾기 <span id="count-favorites" class="count"></span>
+          </button>
+        </div>
+        <div id="perm" class="perm" hidden>
+          <p>지난 문서를 다시 읽으려면 접근을 허용해 주세요.</p>
+          <button type="button" id="perm-btn">접근 허용</button>
+        </div>
+        <p id="list-empty" class="list-empty" hidden></p>
+        <ol id="list"></ol>
+      </aside>
+      <div
+        id="rail-resizer"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-valuemin="220"
+        aria-valuemax="520"
+        aria-valuenow="280"
+      ></div>
+      <div id="stage-wrap">
+        <div id="pager" class="pager">
+          <div class="pager-bar">
+            <button type="button" id="pager-prev" disabled>‹ 이전</button>
+            <button type="button" id="pager-next" disabled>다음 ›</button>
+          </div>
+        </div>
+        <main id="stage">
+          <article id="sheet">
+            <div class="grip-bar">
+              <button type="button" id="sheet-grip" class="move-pill" aria-label="본문 위치"></button>
+            </div>
+            <div id="resize-w" class="resize w" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="520"></div>
+            <div id="resize-e" class="resize e" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="520"></div>
+            <div id="content" class="markdown-body"></div>
+          </article>
+        </main>
+      </div>
+    </div>
+    <div id="guides" hidden>
+      <i data-guide="start"></i>
+      <i data-guide="center"></i>
+      <i data-guide="end"></i>
+    </div>
+    <div id="floater" class="floater" hidden></div>
+    <div id="dock-guide" hidden></div>
+    <div id="toast" class="toast" hidden>
+      <span id="toast-msg"></span>
+      <button type="button" id="toast-btn" hidden>되돌리기</button>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
