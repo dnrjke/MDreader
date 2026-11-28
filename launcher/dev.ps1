@@ -93,7 +93,11 @@ function Open-Reader {
     [void][Diagnostics.Process]::Start($psi)
     return
   }
-  Start-Native -File $browser -ArgumentList @("--app=$url") | Out-Null
+  Start-Native -File $browser -ArgumentList @(
+    "--app=$url",
+    "--disable-translate",
+    "--disable-features=Translate"
+  ) | Out-Null
 }
 
 function Test-Tcp([string]$HostName) {

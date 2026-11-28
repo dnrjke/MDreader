@@ -69,6 +69,8 @@ fn launch_browser(browser: &Path, profile: &Path) -> std::io::Result<Child> {
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
         .arg("--disable-sync")
+        .arg("--disable-translate")
+        .arg("--disable-features=Translate")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
