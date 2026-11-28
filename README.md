@@ -6,14 +6,23 @@ Documents stay on your machine. The page asks the browser for permission to read
 
 ![MDreader, with the playlist on the left and a reading column](docs/screenshot.png)
 
+## Download
+
+On Windows, download [MDreader.exe](https://github.com/dnrjke/MDreader/releases/latest) and double-click it. Edge or Chrome opens the reader without an address bar. Node.js is not required. Closing that window quits MDreader.
+
+Windows SmartScreen may warn the first time, because the download is not code-signed.
+
 ## Requirements
 
-- [Node.js](https://nodejs.org/)
 - Microsoft Edge or Chrome, for the File System Access API
+- [Node.js](https://nodejs.org/), only to run from source
+- [Rust](https://rustup.rs/), only to build `MDreader.exe`
 
-## Run
+## Run from source
 
-On Windows, double-click `start.bat`. It installs dependencies when needed, builds once, serves the app at `http://localhost:4731/`, and opens an Edge or Chrome window without the address bar. Leave that console open while you read. Closing it stops the server. If the server is already running, the script only opens the window.
+On Windows, double-click `start.vbs`. It installs dependencies when needed, builds once, serves the app at `http://localhost:4731/`, and opens an Edge or Chrome window without the address bar. Leave that console open while you read. Closing it stops the server. If the server is already running, the script only opens the window.
+
+`start.vbs` keeps the project path as Unicode, so the folder may contain spaces, `&`, apostrophes, and characters outside the Windows ANSI code page. `start.bat` starts the same script when Windows can launch a batch file from that folder.
 
 From a terminal:
 
@@ -23,6 +32,8 @@ npm run dev
 ```
 
 `npm start` serves the production build in a normal browser tab.
+
+To build the downloadable app, run `powershell -NoProfile -ExecutionPolicy Bypass -File build-release.ps1`. The executable is written to `release\MDreader.exe`.
 
 ## Use
 
