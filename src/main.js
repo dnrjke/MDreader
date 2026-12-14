@@ -319,9 +319,11 @@ function stickPane(pane) {
 }
 
 function layoutFrames() {
-  if (active.panes.length === 1) placeSingle(active.panes[0])
+  const focus = immersedPane()
+  if (focus) placeSingle(focus)
+  else if (active.panes.length === 1) placeSingle(active.panes[0])
   let right = 0
-  const joins = joinedPairs()
+  const joins = focus ? [] : joinedPairs()
   const hidden = new Set()
   for (const [left, next] of joins) {
     hidden.add(`${left.id}:e`)
@@ -330,6 +332,10 @@ function layoutFrames() {
   for (const pane of active.panes) {
     const sheet = els.stage.querySelector(`.sheet[data-pane="${pane.id}"]`)
     if (!sheet) continue
+    const parked = Boolean(focus && pane.id !== focus.id)
+    sheet.classList.toggle('is-immersed', pane.id === immersedId)
+    sheet.classList.toggle('is-parked', parked)
+    if (parked) continue
     sheet.style.position = 'absolute'
     sheet.style.left = `${Math.round(pane.x)}px`
     sheet.style.top = '0'
@@ -388,25 +394,69 @@ function placeDocScroll(reveal) {
   docScrollTimer = setTimeout(() => bar.classList.remove('is-on'), 720)
 }
 
+let immersedId = null
+let immerseBackup = null
+let pillMenuPane = null
+
+function immersedPane() {
+  return immersedId ? active.panes.find((pane) => pane.id === immersedId) : null
+}
+
+function restoreImmerseGeometry() {
+  if (!immerseBackup) return
+  const pane = active.panes.find((item) => item.id === immerseBackup.id)
+  if (pane) {
+    pane.x = immerseBackup.x
+    pane.width = immerseBackup.width
+  }
+  immerseBackup = null
+}
+
+function endImmersion() {
+  restoreImmerseGeometry()
+  immersedId = null
+  document.documentElement.classList.remove('is-immersed')
+  syncPanes()
+  renderList()
+  saveLists()
+}
+
+function toggleImmersion(paneId) {
+  const pane = active.panes.find((item) => item.id === paneId)
+  if (!pane) return
+  if (immersedId === paneId) {
+    endImmersion()
+    return
+  }
+  if (immerseBackup && immerseBackup.id !== pane.id) restoreImmerseGeometry()
+  if (!immerseBackup) immerseBackup = { id: pane.id, x: pane.x, width: pane.width }
+  immersedId = pane.id
+  active.activePaneId = pane.id
+  active.currentId = pane.entryId || null
+  document.documentElement.classList.add('is-immersed')
+  syncPanes()
+  renderList()
+  saveLists()
+  els.stage.scrollLeft = Math.max(0, (pane.x || 0) - 16)
+}
+
+function oneHeadingBand(scope) {
+  const body = scope.querySelector?.('.markdown-body')
+  const fontSize = body ? parseFloat(getComputedStyle(body).fontSize) || 16 : 16
+  const padTop = body ? parseFloat(getComputedStyle(body).paddingTop) || 0 : 0
+  const line = fontSize * 2 * 1.25
+  const under = fontSize * 0.6 + 1
+  return padTop + line + under
+}
+
 function titleScrollBottom(clientX) {
-  const sheets = [...els.stage.querySelectorAll('.sheet')]
+  const sheets = [...els.stage.querySelectorAll('.sheet')].filter((item) => !item.classList.contains('is-parked'))
   const sheet = sheets.find((item) => {
     const box = item.getBoundingClientRect()
     return clientX >= box.left && clientX <= box.right
   })
   const scope = sheet || els.stage
-  const pills = [...scope.querySelectorAll('.column-pill')]
-  const pillBottom = pills.length
-    ? Math.max(...pills.map((pill) => pill.getBoundingClientRect().bottom))
-    : scope.getBoundingClientRect().top
-  const heading = scope.querySelector('.markdown-body h1, .markdown-body h2')
-  if (!heading) return pillBottom
-  const scroller = heading.closest('.pane-scroll')
-  if (scroller) {
-    const fromStart = heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
-    if (fromStart > 360) return pillBottom
-  }
-  return Math.max(pillBottom, heading.getBoundingClientRect().bottom)
+  return scope.getBoundingClientRect().top + oneHeadingBand(scope)
 }
 
 function bindDocScroll() {
@@ -1267,6 +1317,11 @@ function closePane(paneId) {
   if (index < 0) return
   const closing = active.panes[index]
   active.panes.splice(index, 1)
+  if (closing.id === immersedId) {
+    immersedId = null
+    immerseBackup = null
+    document.documentElement.classList.remove('is-immersed')
+  }
   if (closing.id === active.activePaneId) {
     const neighbor = active.panes[index] || active.panes[index - 1]
     active.activePaneId = neighbor.id
@@ -2074,8 +2129,11 @@ function applyLanguage() {
   els.labelFavorites.textContent = t('favorites')
   els.permText.textContent = t('perm')
   $('perm-btn').textContent = t('permBtn')
-  $('list-beside').textContent = t('openBeside')
+    $('list-beside').textContent = t('openBeside')
   $('list-folder-beside').textContent = t('openFolderBeside')
+  $('pill-reset').textContent = t('resetColumn')
+  paintPillImmerse()
+  paintSettings()
   paintReadChrome()
   for (const close of document.querySelectorAll('.pill-x')) close.setAttribute('aria-label', t('paneClose'))
   layoutApi.applyLayoutText()
@@ -2211,6 +2269,27 @@ $('menu-flyout').addEventListener('keydown', (event) => {
   if (!$('app-menu').hidden) back?.focus()
 })
 
+function settingsOpen() {
+  return document.documentElement.dataset.settings !== 'false'
+}
+
+function paintSettings() {
+  const open = settingsOpen()
+  const button = $('settings-toggle')
+  if (!button) return
+  const label = open ? t('settingsHide') : t('settingsShow')
+  button.title = label
+  button.setAttribute('aria-label', label)
+  button.setAttribute('aria-expanded', open ? 'true' : 'false')
+}
+
+function toggleSettings() {
+  const next = !settingsOpen()
+  document.documentElement.dataset.settings = next ? 'true' : 'false'
+  localStorage.setItem('mdreader.settings', next ? 'true' : 'false')
+  paintSettings()
+}
+
 function paintReadChrome() {
   const open = layoutApi.layout.railOpen !== false
   const listLabel = open ? t('listClose') : t('listOpen')
@@ -2247,6 +2326,7 @@ function toggleList() {
 function hideMenus() {
   $('tab-menu').hidden = true
   $('list-menu').hidden = true
+  $('pill-menu').hidden = true
   $('read-menu').hidden = true
   closeAppMenu()
 }
@@ -2643,12 +2723,43 @@ els.stage.addEventListener('pointerdown', (event) => {
 })
 els.stage.addEventListener('dblclick', (event) => {
   const pill = event.target.closest('.column-pill')
-  if (!pill || event.target.closest('.pill-x') || active.panes.length !== 1) return
+  if (!pill || event.target.closest('.pill-x') || pill.dataset.dragged === 'true') return
   event.preventDefault()
-  layoutApi.resetColumn()
+  const paneId = pill.closest('.sheet')?.dataset.pane
+  if (paneId) toggleImmersion(paneId)
+})
+function paintPillImmerse() {
+  const button = $('pill-immerse')
+  if (!button) return
+  const on = Boolean(pillMenuPane && immersedId === pillMenuPane)
+  button.replaceChildren(document.createTextNode(t('immerse')))
+  button.setAttribute('aria-checked', on ? 'true' : 'false')
+  if (on) button.append(menuTick())
+}
+
+function showPillMenu(x, y) {
+  hideMenus()
+  $('pill-reset').textContent = t('resetColumn')
+  paintPillImmerse()
+  const menu = $('pill-menu')
+  menu.hidden = false
+  const pad = 8
+  menu.style.left = `${Math.max(pad, Math.min(x, window.innerWidth - menu.offsetWidth - pad))}px`
+  menu.style.top = `${Math.max(pad, Math.min(y, window.innerHeight - menu.offsetHeight - pad))}px`
+}
+function resetFromMenu() {
+  const pane = active.panes.find((item) => item.id === pillMenuPane) || activePane()
+  if (!pane) return
+  if (active.panes.length === 1 || immersedId === pane.id) {
+    layoutApi.resetColumn()
+    layoutFrames()
+    saveLists()
+    return
+  }
+  pane.width = 980
   layoutFrames()
   saveLists()
-})
+}
 els.stage.addEventListener('keydown', (event) => {
   const pill = event.target.closest?.('.column-pill')
   if (!pill) return
@@ -2681,8 +2792,25 @@ els.stage.addEventListener('keydown', (event) => {
   saveLists()
 })
 els.stage.addEventListener('contextmenu', (event) => {
+  const pill = event.target.closest('.column-pill')
+  if (pill && !event.target.closest('.pill-x')) {
+    event.preventDefault()
+    event.stopPropagation()
+    pillMenuPane = pill.closest('.sheet')?.dataset.pane || null
+    showPillMenu(event.clientX, event.clientY)
+    return
+  }
   event.preventDefault()
   showReadMenu(event.clientX, event.clientY)
+})
+$('pill-menu').addEventListener('contextmenu', (event) => event.preventDefault())
+$('pill-immerse').addEventListener('click', () => {
+  $('pill-menu').hidden = true
+  if (pillMenuPane) toggleImmersion(pillMenuPane)
+})
+$('pill-reset').addEventListener('click', () => {
+  $('pill-menu').hidden = true
+  resetFromMenu()
 })
 $('open-files').addEventListener('click', openFiles)
 $('open-folder').addEventListener('click', () => openFolder())
@@ -2727,12 +2855,16 @@ $('tab-close-menu').addEventListener('click', () => {
   if (menuTab) closeTab(menuTab)
 })
 document.addEventListener('click', (event) => {
-  if (event.target.closest('#read-menu, #tab-menu, #list-menu, #app-menu, #menu-flyout, #lang, #theme')) return
+  if (event.target.closest('#read-menu, #tab-menu, #list-menu, #pill-menu, #app-menu, #menu-flyout, #lang, #theme')) return
   hideMenus()
 })
 $('win-min').addEventListener('click', () => hostPost({ command: 'minimize' }))
 $('win-max').addEventListener('click', () => hostPost({ command: 'maximize' }))
 $('win-close').addEventListener('click', () => hostPost({ command: 'close' }))
+$('settings-toggle').addEventListener('click', toggleSettings)
+document.addEventListener('dragstart', (event) => {
+  if (event.target.closest('button, .title, .drawer-name, .pill-title, .tab-name, #rail-title')) event.preventDefault()
+})
 els.copyDocs.addEventListener('click', copyOpenDocuments)
 els.clear.addEventListener('click', askClear)
 $('clear-yes').addEventListener('click', clearPlaylist)
@@ -2883,6 +3015,9 @@ function renderTabs() {
 async function activateTab(id) {
   if (!id || id === active.id) return
   rememberScroll()
+  immersedId = null
+  immerseBackup = null
+  document.documentElement.classList.remove('is-immersed')
   const next = state.tabs.find((tab) => tab.id === id)
   if (!next) return
   active = next
@@ -2906,6 +3041,9 @@ async function closeTab(id) {
   const index = state.tabs.findIndex((tab) => tab.id === id)
   if (index < 0) return
   if (state.tabs.length === 1) {
+    immersedId = null
+    immerseBackup = null
+    document.documentElement.classList.remove('is-immersed')
     const fresh = blankTab()
     state.tabs = [fresh]
     active = fresh

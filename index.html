@@ -13,6 +13,8 @@
         var theme = localStorage.getItem('mdreader.theme') || 'light'
         var themes = ['light', 'sepia', 'gray', 'dim', 'dark']
         document.documentElement.dataset.theme = themes.indexOf(theme) >= 0 ? theme : 'light'
+        var settings = localStorage.getItem('mdreader.settings')
+        document.documentElement.dataset.settings = settings === 'false' ? 'false' : 'true'
         var raw = localStorage.getItem('mdreader.layout')
         if (raw) {
           var layout = JSON.parse(raw)
@@ -68,6 +70,10 @@
       <button type="button" id="list-beside">Open beside</button>
       <button type="button" id="list-folder-beside" hidden>Open folder beside</button>
     </div>
+    <div id="pill-menu" class="tab-menu" hidden>
+      <button type="button" id="pill-immerse" aria-checked="false">Immersion</button>
+      <button type="button" id="pill-reset">Center and default width</button>
+    </div>
     <div id="app-menu" class="app-menu" hidden>
       <button type="button" data-cmd="files"></button>
       <button type="button" data-cmd="folder"></button>
@@ -101,7 +107,14 @@
     </div>
     <div id="app">
       <aside id="rail">
-        <button type="button" id="rail-grip" class="move-pill" aria-label="List pane"></button>
+        <div class="rail-top">
+          <button type="button" id="settings-toggle" aria-expanded="true" title="Hide settings">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3.5 10 8 5.5 12.5 10"/>
+            </svg>
+          </button>
+          <button type="button" id="rail-grip" class="move-pill" aria-label="List pane"></button>
+        </div>
         <div class="rail-head">
           <div id="head-normal" class="head-row">
             <h1 id="rail-title">List</h1>
