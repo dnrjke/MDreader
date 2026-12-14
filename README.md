@@ -6,7 +6,7 @@ Documents stay on your machine. The page asks for permission to read the files y
 
 ![MDreader in the light theme. The list is on the left, and the column holds prose, a table, a short fenced line, and a diagram.](docs/screenshot-light.png)
 
-![The same page in the dark theme.](docs/screenshot-dark.png)
+![Two documents open side by side. The left column is a walk and a table, the right is a note and a diagram, and each column has its own title.](docs/screenshot-beside.png)
 
 ## Download
 
