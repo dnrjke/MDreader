@@ -288,11 +288,6 @@ html.is-immersed .sheet.is-parked {
   pointer-events: none;
 }
 
-html.is-immersed .sheet.is-immersed .grip-bar .move-pill {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 html.is-immersed .sheet.is-immersed .column-pill {
   box-shadow: inset 0 0 0 1px var(--ink);
 }
