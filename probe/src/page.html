@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>MDreader Probe</title>
+  <style>
+    body { margin: 24px; font: 16px/1.5 sans-serif; background: #1e1e1e; color: #e8e8e8; }
+    button { font: inherit; padding: 8px 14px; margin-right: 8px; }
+    #status { white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <p id="status">준비 중</p>
+  <p id="actions" hidden>
+    <button id="pick-dir" type="button">폴더 선택</button>
+    <button id="pick-file" type="button">파일 선택</button>
+  </p>
+  <script>
+    const params = new URLSearchParams(location.search)
+    const phase = params.get('phase') || 'read'
+    const status = document.getElementById('status')
+
+    function note(text) {
+      status.textContent = text
+    }
+
+    function withTimeout(promise, ms) {
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          setTimeout(() => {
+            const error = new Error('timeout')
+            error.name = 'Timeout'
+            reject(error)
+          }, ms)
+        }),
+      ])
+    }
+
+    function errorName(error) {
+      if (!error) return 'Error'
+      return error.name || error.constructor?.name || 'Error'
+    }
+
+    async function sha256(buffer) {
+      const digest = await crypto.subtle.digest('SHA-256', buffer)
+      return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+    }
+
+    function openDb(name, version) {
+      return new Promise((resolve, reject) => {
+        const request = version == null ? indexedDB.open(name) : indexedDB.open(name, version)
+        request.onupgradeneeded = () => {
+          const db = request.result
+          if (name === 'mdreader-probe' && !db.objectStoreNames.contains('handles')) {
+            db.createObjectStore('handles')
+          }
+        }
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+    }
+
+    function requestDone(request) {
+      return new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+    }
+
+    async function getAll(db, store) {
+      const tx = db.transaction(store, 'readonly')
+      return requestDone(tx.objectStore(store).getAll())
+    }
+
+    async function getKey(db, store, key) {
+      const tx = db.transaction(store, 'readonly')
+      return requestDone(tx.objectStore(store).get(key))
+    }
+
+    async function putKey(db, store, key, value) {
+      const tx = db.transaction(store, 'readwrite')
+      tx.objectStore(store).put(value, key)
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error)
+        tx.onabort = () => reject(tx.error || new Error('abort'))
+      })
+    }
+
+    async function describeHandle(handle) {
+      if (!handle) return { present: false }
+      const info = { present: true, kind: null, name: null, query: null }
+      try { info.kind = handle.kind } catch (error) { info.kindError = errorName(error) }
+      try { info.name = handle.name } catch (error) { info.nameError = errorName(error) }
+      try {
+        info.query = await handle.queryPermission({ mode: 'read' })
+      } catch (error) {
+        info.queryError = errorName(error)
+      }
+      return info
+    }
+
+    async function fileFromDirectory(directory, relativePath) {
+      const parts = String(relativePath || '').split('/').filter(Boolean)
+      if (!parts.length) {
+        const error = new Error('empty path')
+        error.name = 'NoPath'
+        throw error
+      }
+      let dir = directory
+      for (const segment of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(segment)
+      return dir.getFileHandle(parts[parts.length - 1])
+    }
+
+    async function readHandle(handle) {
+      const file = await handle.getFile()
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      return { ok: true, bytes: bytes.byteLength, sha256: await sha256(bytes), fileName: file.name }
+    }
+
+    function entrySummary(entry) {
+      if (!entry) return { missing: true }
+      return {
+        id: entry.id,
+        name: entry.name || '',
+        relativePath: entry.relativePath || '',
+        rootKey: entry.rootKey || null,
+        hasFileHandle: Boolean(entry.fileHandle),
+      }
+    }
+
+    function snapshotOf(state, entries) {
+      const byId = new Map(entries.map((entry) => [entry.id, entry]))
+      const mapIds = (ids) => (Array.isArray(ids) ? ids.map((id) => {
+        const entry = byId.get(id)
+        return entry ? entrySummary(entry) : { id, missing: true }
+      }) : [])
+      const scroll = {}
+      if (state && state.scroll && typeof state.scroll === 'object') {
+        for (const [id, value] of Object.entries(state.scroll)) {
+          if (typeof value === 'number' && Number.isFinite(value)) scroll[id] = value
+        }
+      }
+      const seen = {}
+      if (state && state.seen && typeof state.seen === 'object') {
+        for (const [id, paths] of Object.entries(state.seen)) {
+          if (Array.isArray(paths)) seen[id] = paths.filter((path) => typeof path === 'string')
+        }
+      }
+      return {
+        mode: state?.mode ?? null,
+        currentId: state?.currentId ?? null,
+        playlist: mapIds(state?.playlist),
+        favorites: mapIds(state?.favorites),
+        scroll,
+        seen,
+      }
+    }
+
+    async function readEntry(entry, rootsById) {
+      const base = {
+        id: entry.id,
+        name: entry.name || '',
+        relativePath: entry.relativePath || '',
+        rootKey: entry.rootKey || null,
+      }
+      try {
+        let handle = null
+        if (entry.rootKey) {
+          const root = rootsById.get(entry.rootKey)
+          if (!root?.handle) {
+            return { ...base, ok: false, error: 'NoRoot' }
+          }
+          handle = await fileFromDirectory(root.handle, entry.relativePath)
+        } else if (entry.fileHandle) {
+          handle = entry.fileHandle
+        } else {
+          return { ...base, ok: false, error: 'NoHandle' }
+        }
+        const read = await readHandle(handle)
+        return { ...base, ...read }
+      } catch (error) {
+        return { ...base, ok: false, error: errorName(error) }
+      }
+    }
+
+    async function storedProbeHandles() {
+      let names = []
+      try {
+        names = (await indexedDB.databases()).map((item) => item.name)
+      } catch (error) {
+        return { supported: false, error: errorName(error), handles: [] }
+      }
+      if (!names.includes('mdreader-probe')) return { supported: true, handles: [] }
+      try {
+        const db = await openDb('mdreader-probe')
+        const handles = []
+        for (const key of ['dir', 'file']) {
+          const handle = await getKey(db, 'handles', key)
+          const info = await describeHandle(handle)
+          const read = handle ? await readStoredHandle(handle) : null
+          handles.push({ key, ...info, read })
+        }
+        db.close()
+        return { supported: true, handles }
+      } catch (error) {
+        return { supported: true, error: errorName(error), handles: [] }
+      }
+    }
+
+    async function observeOnce(directory) {
+      if (typeof FileSystemObserver !== 'function') return 'missing'
+      if (!directory) return 'no-directory'
+      try {
+        const observer = new FileSystemObserver(() => {})
+        try {
+          await observer.observe(directory, { recursive: true })
+        } catch {
+          await observer.observe(directory)
+        }
+        observer.disconnect()
+        return 'observed'
+      } catch (error) {
+        return errorName(error)
+      }
+    }
+
+    async function postReport(report) {
+      note('결과 전송')
+      const response = await fetch('/result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(report),
+      })
+      note(response.ok ? '전송 완료' : `전송 실패 ${response.status}`)
+    }
+
+    async function readPhase() {
+      const report = {
+        href: location.href,
+        ua: navigator.userAgent,
+        phase,
+        apis: {
+          showOpenFilePicker: typeof window.showOpenFilePicker,
+          showDirectoryPicker: typeof window.showDirectoryPicker,
+          FileSystemObserver: typeof window.FileSystemObserver,
+        },
+        observer: null,
+        db: null,
+        dbError: null,
+        roots: [],
+        entryCount: 0,
+        snapshot: null,
+        reads: [],
+        probeHandles: null,
+      }
+      try {
+        const db = await withTimeout(openDb('mdreader'), 20000)
+        report.db = { version: db.version, stores: [...db.objectStoreNames] }
+        const roots = report.db.stores.includes('roots') ? await getAll(db, 'roots') : []
+        const entries = report.db.stores.includes('entries') ? await getAll(db, 'entries') : []
+        const state = report.db.stores.includes('meta') ? await getKey(db, 'meta', 'state') : null
+        const rootsById = new Map(roots.map((root) => [root.id, root]))
+        report.entryCount = entries.length
+        report.snapshot = snapshotOf(state, entries)
+        report.roots = []
+        for (const root of roots) {
+          note(`루트 확인 ${report.roots.length + 1}/${roots.length}`)
+          report.roots.push({
+            id: root.id,
+            name: root.name || '',
+            handle: await describeHandle(root.handle),
+          })
+        }
+        const wanted = []
+        const seenIds = new Set()
+        for (const id of [...(state?.playlist || []), ...(state?.favorites || [])]) {
+          if (seenIds.has(id)) continue
+          seenIds.add(id)
+          const entry = entries.find((item) => item.id === id)
+          if (entry) wanted.push(entry)
+        }
+        let index = 0
+        for (const entry of wanted) {
+          index += 1
+          if (index === 1 || index % 25 === 0) note(`파일 읽기 ${index}/${wanted.length}`)
+          report.reads.push(await withTimeout(readEntry(entry, rootsById), 10000).catch((error) => ({
+            id: entry.id,
+            name: entry.name || '',
+            relativePath: entry.relativePath || '',
+            rootKey: entry.rootKey || null,
+            ok: false,
+            error: errorName(error),
+          })))
+        }
+        const granted = roots.find((root) => root.handle && root.handle.kind === 'directory')
+        report.observer = await withTimeout(observeOnce(granted?.handle || null), 5000).catch((error) => errorName(error))
+        db.close()
+      } catch (error) {
+        report.dbError = errorName(error) + (error?.message ? `: ${error.message}` : '')
+      }
+      report.probeHandles = await storedProbeHandles()
+      await postReport(report)
+    }
+
+    async function readStoredHandle(handle) {
+      if (!handle) return null
+      try {
+        if (handle.kind === 'directory') {
+          try {
+            return await readHandle(await handle.getFileHandle('sample.md'))
+          } catch (error) {
+            if (errorName(error) !== 'NotFoundError') return { ok: false, error: errorName(error) }
+          }
+          for await (const [name, child] of handle.entries()) {
+            if (child.kind === 'file') {
+              const read = await readHandle(child)
+              return { ...read, fileName: name, fallback: true }
+            }
+          }
+          return { ok: false, error: 'NoFile' }
+        }
+        return await readHandle(handle)
+      } catch (error) {
+        return { ok: false, error: errorName(error) }
+      }
+    }
+
+    async function savePicked(key, handle) {
+      const db = await openDb('mdreader-probe', 1)
+      await putKey(db, 'handles', key, handle)
+      db.close()
+      const info = await describeHandle(handle)
+      const read = await readStoredHandle(handle)
+      await postReport({
+        href: location.href,
+        ua: navigator.userAgent,
+        phase,
+        picked: key,
+        handle: info,
+        read,
+        queryAfterSave: info.query,
+      })
+    }
+
+    async function regrantPhase() {
+      const report = {
+        href: location.href,
+        ua: navigator.userAgent,
+        phase,
+        apis: {
+          showOpenFilePicker: typeof window.showOpenFilePicker,
+          showDirectoryPicker: typeof window.showDirectoryPicker,
+          FileSystemObserver: typeof window.FileSystemObserver,
+        },
+        dbError: null,
+        roots: [],
+        reads: [],
+        snapshot: null,
+        regrant: null,
+      }
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = '다시 허용'
+      button.style.cssText = 'position:fixed;inset:0;z-index:5;font:24px sans-serif'
+      document.body.appendChild(button)
+      let roots = []
+      let entries = []
+      let state = null
+      try {
+        const db = await withTimeout(openDb('mdreader'), 20000)
+        roots = await getAll(db, 'roots')
+        entries = await getAll(db, 'entries')
+        state = await getKey(db, 'meta', 'state')
+        report.snapshot = snapshotOf(state, entries)
+        db.close()
+      } catch (error) {
+        report.dbError = errorName(error)
+        await postReport(report)
+        return
+      }
+      const before = []
+      for (const root of roots) before.push({ id: root.id, handle: await describeHandle(root.handle) })
+      let afterOrigin = null
+      setTimeout(async () => {
+        afterOrigin = []
+        for (const root of roots) afterOrigin.push({ id: root.id, handle: await describeHandle(root.handle) })
+      }, 2000)
+      note('다시 허용을 기다립니다')
+      button.addEventListener('click', async () => {
+        button.remove()
+        const after = []
+        for (const root of roots) {
+          let requested = null
+          try {
+            requested = await root.handle.requestPermission({ mode: 'read' })
+          } catch (error) {
+            requested = errorName(error)
+          }
+          const handle = await describeHandle(root.handle)
+          after.push({ id: root.id, name: root.name || '', requested, handle })
+          report.roots.push({ id: root.id, name: root.name || '', handle })
+        }
+        const rootsById = new Map(roots.map((root) => [root.id, root]))
+        const wanted = []
+        const seenIds = new Set()
+        for (const id of [...(state?.playlist || []), ...(state?.favorites || [])]) {
+          if (seenIds.has(id)) continue
+          seenIds.add(id)
+          const entry = entries.find((item) => item.id === id)
+          if (entry) wanted.push(entry)
+        }
+        for (const entry of wanted) {
+          report.reads.push(await withTimeout(readEntry(entry, rootsById), 10000).catch((error) => ({
+            id: entry.id,
+            ok: false,
+            error: errorName(error),
+          })))
+        }
+        report.regrant = { before, afterOrigin, after }
+        const grantedRoot = roots.find((root) => root.handle && root.handle.kind === 'directory')
+        report.observer = await withTimeout(observeOnce(grantedRoot?.handle || null), 5000).catch((error) => errorName(error))
+        report.probeHandles = await (async () => {
+          const stored = await storedProbeHandles()
+          if (!stored.handles) return stored
+          for (const item of stored.handles) {
+            if (!item.present) continue
+          }
+          try {
+            const db = await openDb('mdreader-probe')
+            const refreshed = []
+            for (const key of ['dir', 'file']) {
+              const handle = await getKey(db, 'handles', key)
+              if (!handle) {
+                refreshed.push({ key, present: false })
+                continue
+              }
+              let requested = null
+              try { requested = await handle.requestPermission({ mode: 'read' }) }
+              catch (error) { requested = errorName(error) }
+              const info = await describeHandle(handle)
+              refreshed.push({ key, requested, ...info, read: await readStoredHandle(handle) })
+            }
+            db.close()
+            return { supported: true, handles: refreshed }
+          } catch (error) {
+            return { ...stored, refreshError: errorName(error) }
+          }
+        })()
+        await postReport(report)
+      }, { once: true })
+    }
+
+    if (phase === 'pick' || phase === 'pick-dir' || phase === 'pick-file') {
+      const directory = phase !== 'pick-file'
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = directory ? '폴더 선택' : '파일 선택'
+      button.style.cssText = 'position:fixed;inset:0;z-index:5;font:24px sans-serif'
+      document.body.appendChild(button)
+      note(directory ? '폴더 선택을 기다립니다' : '파일 선택을 기다립니다')
+      button.addEventListener('click', async () => {
+        fetch('/clicked', { method: 'POST', body: 'clicked' }).catch(() => {})
+        button.remove()
+        try {
+          if (directory) {
+            const picked = await showDirectoryPicker({ mode: 'read' })
+            await savePicked('dir', picked)
+          } else {
+            const [picked] = await showOpenFilePicker({ mode: 'read' })
+            await savePicked('file', picked)
+          }
+        } catch (error) {
+          await postReport({ href: location.href, ua: navigator.userAgent, phase, picked: directory ? 'dir' : 'file', error: errorName(error) })
+        }
+      }, { once: true })
+    } else if (phase === 'regrant') {
+      regrantPhase().catch(async (error) => {
+        await postReport({
+          href: location.href,
+          ua: navigator.userAgent,
+          phase,
+          fatal: errorName(error) + (error?.message ? `: ${error.message}` : ''),
+        })
+      })
+    } else {
+      readPhase().catch(async (error) => {
+        await postReport({
+          href: location.href,
+          ua: navigator.userAgent,
+          phase,
+          fatal: errorName(error) + (error?.message ? `: ${error.message}` : ''),
+        })
+      })
+    }
+  </script>
+</body>
+</html>

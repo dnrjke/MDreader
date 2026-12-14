@@ -11,45 +11,22 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod host;
+
 static DIST: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../dist");
 
 const PORT: u16 = 4731;
 const PAGE: &str = "http://localhost:4731/";
 
 fn main() {
-    let browser = match find_browser() {
-        Some(path) => path,
-        None => fail("Install Microsoft Edge or Chrome, then open MDreader again."),
-    };
-    let profile = profile_dir();
-    if let Err(error) = fs::create_dir_all(&profile) {
-        fail(&format!("Could not prepare the browser profile.\n{error}"));
-    }
-
+    if !host::primary_instance() { return; }
+    if let Err(error) = host::prepare_profile() { fail(&error); }
     let listeners = match bind_listeners() {
         Ok(listeners) => listeners,
-        Err(BindError::Busy) => {
-            if reader_is_running() {
-                let _ = launch_browser(&browser, &profile);
-                return;
-            }
-            fail("Port 4731 is already in use.");
-        }
+        Err(BindError::Busy) => fail("Port 4731 is already in use."),
     };
-    for listener in listeners {
-        serve(listener);
-    }
-    let ready = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < ready && !reader_is_running() {
-        thread::sleep(Duration::from_millis(50));
-    }
-
-    let child = match launch_browser(&browser, &profile) {
-        Ok(child) => child,
-        Err(error) => fail(&format!("Could not open the browser.\n{error}")),
-    };
-    wait_until_browser_closes(child.id(), &profile);
-    std::process::exit(0);
+    for listener in listeners { serve(listener); }
+    if let Err(error) = host::run() { fail(&error); }
 }
 
 fn fail(message: &str) -> ! {

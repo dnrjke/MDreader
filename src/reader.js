@@ -189,18 +189,22 @@ export function createReader(content, hooks) {
       if (stale()) return
       await drawMermaid(diagrams, cancelled(token))
       if (stale()) return
-      await hydrate(content, entry, hooks.roots, urls)
+      await hydrate(content, entry, hooks.roots, urls, stale)
       if (stale()) return
     },
   }
 }
 
-async function hydrate(content, entry, roots, urls) {
+async function hydrate(content, entry, roots, urls, stale) {
   const images = [...content.querySelectorAll('img[src]')]
   await Promise.all(images.map(async (image) => {
     const file = await readRelativeFile(entry, roots, image.getAttribute('src'))
-    if (!file) return
+    if (!file || stale?.()) return
     const url = URL.createObjectURL(blobForFile(file))
+    if (stale?.()) {
+      URL.revokeObjectURL(url)
+      return
+    }
     urls.push(url)
     image.src = url
   }))
@@ -216,8 +220,12 @@ async function hydrate(content, entry, roots, urls) {
       return
     }
     const file = await readRelativeFile(entry, roots, href)
-    if (!file) return
+    if (!file || stale?.()) return
     const url = URL.createObjectURL(blobForFile(file))
+    if (stale?.()) {
+      URL.revokeObjectURL(url)
+      return
+    }
     urls.push(url)
     link.href = url
     link.target = '_blank'

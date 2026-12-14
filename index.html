@@ -27,6 +27,19 @@
     </style>
   </head>
   <body>
+    <header id="window-bar">
+      <div id="tabs" role="tablist" aria-label="Playlists"></div>
+      <div id="window-drag"></div>
+      <div id="win-controls">
+        <button type="button" id="win-min" aria-label="Minimize">&#8211;</button>
+        <button type="button" id="win-max" aria-label="Maximize">&#9633;</button>
+        <button type="button" id="win-close" aria-label="Close">&#10005;</button>
+      </div>
+    </header>
+    <div id="tab-menu" class="tab-menu" hidden>
+      <button type="button" id="tab-duplicate">Duplicate</button>
+      <button type="button" id="tab-close-menu">Close</button>
+    </div>
     <div id="app">
       <aside id="rail">
         <button type="button" id="rail-grip" class="move-pill" aria-label="List pane"></button>
@@ -49,6 +62,7 @@
         <div class="rail-actions">
           <button type="button" id="open-files">Open files</button>
           <button type="button" id="open-folder">Open folder</button>
+          <button type="button" id="open-folder-tab">Folder in new tab</button>
         </div>
         <div class="font-row">
           <div class="font-picker">

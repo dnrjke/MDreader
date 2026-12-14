@@ -8,19 +8,19 @@ Documents stay on your machine. The page asks the browser for permission to read
 
 ## Download
 
-On Windows, download [MDreader.exe](https://github.com/dnrjke/MDreader/releases/latest) and double-click it. Edge or Chrome opens the reader without an address bar. Node.js is not required. Closing that window quits MDreader.
+On Windows, download [MDreader.exe](https://github.com/dnrjke/MDreader/releases/latest) and double-click it. It opens its own reading window. Node.js is not required. The [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) is included with current Windows 10 and 11. Closing the window quits MDreader.
 
 Windows SmartScreen may warn the first time, because the download is not code-signed.
 
 ## Requirements
 
-- Microsoft Edge or Chrome, for the File System Access API
+- The WebView2 runtime, for the downloadable app. Running from source still uses Microsoft Edge or Chrome.
 - [Node.js](https://nodejs.org/), only to run from source
 - [Rust](https://rustup.rs/), only to build `MDreader.exe`
 
 ## Run from source
 
-On Windows, double-click `start.vbs`. It installs dependencies when needed, builds once, serves the app at `http://localhost:4731/`, and opens an Edge or Chrome window without the address bar. Leave that console open while you read. Closing it stops the server. If the server is already running, the script only opens the window.
+On Windows, double-click `start.vbs` to run from source. It installs dependencies when needed, builds once, serves the app at `http://localhost:4731/`, and opens an Edge or Chrome window without the address bar. Leave that console open while you read. Closing it stops the server. If the server is already running, the script only opens the window. The downloadable `MDreader.exe` is separate: it keeps its own window and its own reading profile.
 
 `start.vbs` keeps the project path as Unicode, so the folder may contain spaces, `&`, apostrophes, and characters outside the Windows ANSI code page. `start.bat` starts the same script when Windows can launch a batch file from that folder.
 
@@ -38,6 +38,7 @@ To build the downloadable app, run `powershell -NoProfile -ExecutionPolicy Bypas
 ## Use
 
 - **File open**, **folder open**, and drag-and-drop append Markdown files (`.md`, `.markdown`) to the list. The same file may appear more than once.
+- Each tab is its own playlist. The list you already had opens as the first tab. Ctrl+T opens a tab, Ctrl+W closes it, and Ctrl+Tab cycles. Favorites are shared. A folder can be added to the current tab or opened in a new one.
 - Drag a row to reorder it. Star a file to keep it in Favorites. Clearing the list does not remove favorites.
 - Drag the pill on the column to move it. Drag either edge to change its width. Double-click the pill, or press Home, to center the column and restore the default width. The list can sit on the left or the right. Layout and the reading font are remembered.
 - Choose a reading font from the list: Pretendard, Gowun Dodum, Gowun Batang, or IBM Plex Sans KR.

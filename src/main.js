@@ -66,15 +66,51 @@ loadLang()
 const layoutApi = mountLayout(els, loadLayout())
 
 const store = createStore()
+
+function blankTab(raw = {}) {
+  const seen = {}
+  if (raw.seen && typeof raw.seen === 'object') {
+    for (const [id, paths] of Object.entries(raw.seen)) {
+      if (Array.isArray(paths)) seen[id] = paths.filter((path) => typeof path === 'string')
+    }
+  }
+  return {
+    id: typeof raw.id === 'string' ? raw.id : crypto.randomUUID(),
+    name: typeof raw.name === 'string' ? raw.name : '',
+    nameLocked: Boolean(raw.nameLocked),
+    playlist: Array.isArray(raw.playlist) ? raw.playlist.filter((id) => typeof id === 'string') : [],
+    selectedId: typeof raw.selectedId === 'string' ? raw.selectedId : (typeof raw.currentId === 'string' ? raw.currentId : null),
+    currentId: typeof raw.currentId === 'string' ? raw.currentId : null,
+    mode: raw.mode === 'favorites' ? 'favorites' : 'playlist',
+    scroll: raw.scroll && typeof raw.scroll === 'object' ? { ...raw.scroll } : {},
+    favoriteScroll: raw.favoriteScroll && typeof raw.favoriteScroll === 'object' ? { ...raw.favoriteScroll } : {},
+    seen,
+  }
+}
+
+let active = blankTab()
 const state = {
   entries: new Map(),
   roots: new Map(),
-  playlist: [],
   favorites: [],
-  currentId: null,
-  mode: 'playlist',
-  scroll: {},
-  seen: {},
+  tabs: [active],
+  activeTabId: active.id,
+  get playlist() { return active.playlist },
+  set playlist(value) { active.playlist = value },
+  get currentId() { return active.currentId },
+  set currentId(value) {
+    active.currentId = value
+    if (active.mode !== 'favorites') active.selectedId = value
+  },
+  get mode() { return active.mode },
+  set mode(value) { active.mode = value === 'favorites' ? 'favorites' : 'playlist' },
+  get scroll() { return active.mode === 'favorites' ? active.favoriteScroll : active.scroll },
+  set scroll(value) {
+    if (active.mode === 'favorites') active.favoriteScroll = value
+    else active.scroll = value
+  },
+  get seen() { return active.seen },
+  set seen(value) { active.seen = value },
 }
 
 const fresh = new Set()
@@ -111,22 +147,65 @@ function subOf(entry) {
   return path.split('/').slice(0, -1).join('/')
 }
 
-function saveLists() {
-  const snapshot = {
-    playlist: state.playlist.slice(),
+let saveGen = 0
+let saveError = null
+let restoring = false
+let userScrolled = false
+
+function captureState() {
+  return {
+    activeTabId: state.activeTabId,
     favorites: state.favorites.slice(),
-    currentId: state.currentId,
-    mode: state.mode,
-    scroll: { ...state.scroll },
-    seen: state.seen,
+    tabs: state.tabs.map((tab) => ({
+      id: tab.id,
+      name: tab.name,
+      nameLocked: tab.nameLocked,
+      playlist: tab.playlist.slice(),
+      selectedId: tab.selectedId,
+      currentId: tab.currentId,
+      mode: tab.mode,
+      scroll: { ...tab.scroll },
+      favoriteScroll: { ...tab.favoriteScroll },
+      seen: Object.fromEntries(Object.entries(tab.seen).map(([id, paths]) => [id, [...paths]])),
+    })),
   }
-  saveChain = saveChain.then(() => store.setMeta('state', snapshot)).catch(() => {})
+}
+
+function saveLists() {
+  const gen = ++saveGen
+  const snapshot = captureState()
+  saveChain = saveChain.then(async () => {
+    if (gen !== saveGen) return
+    await store.setMeta('state', snapshot)
+    if (gen === saveGen) saveError = null
+  }).catch((error) => {
+    saveError = error
+    notify(t('saveFail'))
+  })
   return saveChain
 }
 
 function rememberScroll() {
-  if (!state.currentId) return
+  if (restoring || !state.currentId) return
   state.scroll[state.currentId] = els.stage.scrollTop
+}
+
+function entryReferenced(id, exceptTabId) {
+  if (state.favorites.includes(id)) return true
+  return state.tabs.some((tab) => {
+    if (tab.id === exceptTabId) return false
+    return tab.playlist.includes(id) || tab.currentId === id || tab.selectedId === id
+  })
+}
+
+async function forgetEntry(id) {
+  for (const tab of state.tabs) {
+    delete tab.scroll[id]
+    delete tab.favoriteScroll[id]
+  }
+  if (entryReferenced(id)) return
+  state.entries.delete(id)
+  await store.deleteEntries([id])
 }
 
 function hideToast() {
@@ -162,11 +241,18 @@ function notify(message) {
 }
 
 function setMode(mode) {
-  state.mode = mode
-  els.tabPlaylist.setAttribute('aria-selected', mode === 'playlist' ? 'true' : 'false')
-  els.tabFavorites.setAttribute('aria-selected', mode === 'favorites' ? 'true' : 'false')
+  const next = mode === 'favorites' ? 'favorites' : 'playlist'
+  const backToList = next === 'playlist' && active.mode === 'favorites'
+  if (backToList) rememberScroll()
+  active.mode = next
+  if (backToList) {
+    active.currentId = active.selectedId && state.entries.has(active.selectedId) ? active.selectedId : (active.playlist[0] || null)
+  }
+  els.tabPlaylist.setAttribute('aria-selected', next === 'playlist' ? 'true' : 'false')
+  els.tabFavorites.setAttribute('aria-selected', next === 'favorites' ? 'true' : 'false')
   saveLists()
-  renderList()
+  if (backToList && active.currentId) openEntry(active.currentId, { keepScroll: true })
+  else renderList()
 }
 
 function cancelConfirm() {
@@ -188,9 +274,13 @@ async function gcRoots() {
   for (const entry of state.entries.values()) {
     if (entry.rootKey) used.add(entry.rootKey)
   }
+  for (const tab of state.tabs) {
+    for (const id of Object.keys(tab.seen || {})) used.add(id)
+  }
   const stale = [...state.roots.keys()].filter((id) => !used.has(id))
   for (const id of stale) {
     state.roots.delete(id)
+    for (const tab of state.tabs) delete tab.seen[id]
     forgetRoot(id)
   }
   await store.deleteRoots(stale)
@@ -205,13 +295,21 @@ async function clearPlaylist() {
   const prevCurrent = state.currentId
   const wasViewingQueue = removedIds.includes(prevCurrent)
   undo = { removedIds, removedEntries, prevCurrent, wasViewingQueue }
-  for (const id of removedIds) state.entries.delete(id)
   state.playlist = []
+  active.selectedId = null
   if (wasViewingQueue) {
     state.currentId = null
     reader.clear()
   }
-  await store.deleteEntries(removedIds)
+  const dropped = []
+  for (const id of removedIds) {
+    delete active.scroll[id]
+    if (!entryReferenced(id)) {
+      state.entries.delete(id)
+      dropped.push(id)
+    }
+  }
+  await store.deleteEntries(dropped)
   await saveLists()
   renderList()
   showToast(t('cleared'), {
@@ -244,8 +342,12 @@ async function removeFromPlaylist(id) {
   const index = state.playlist.indexOf(id)
   if (index < 0) return
   state.playlist.splice(index, 1)
-  state.entries.delete(id)
-  await store.deleteEntries([id])
+  delete active.scroll[id]
+  if (active.selectedId === id) active.selectedId = state.playlist[index] ?? state.playlist[index - 1] ?? null
+  if (!entryReferenced(id)) {
+    state.entries.delete(id)
+    await store.deleteEntries([id])
+  }
   await gcRoots()
   if (state.currentId === id) {
     const next = state.playlist[index] ?? state.playlist[index - 1] ?? null
@@ -470,33 +572,89 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function openEntry(id) {
+function readingScroll(tab, mode, id) {
+  const map = mode === 'favorites' ? tab.favoriteScroll : tab.scroll
+  return map[id] || 0
+}
+
+function settleImages(root, ms) {
+  const images = [...root.querySelectorAll('img')]
+  if (!images.length) return Promise.resolve()
+  return new Promise((resolve) => {
+    let pending = 0
+    const finish = () => {
+      pending -= 1
+      if (pending <= 0) resolve()
+    }
+    const timer = setTimeout(resolve, ms)
+    for (const image of images) {
+      if (image.complete) continue
+      pending += 1
+      const done = () => {
+        clearTimeout(timer)
+        finish()
+      }
+      image.addEventListener('load', done, { once: true })
+      image.addEventListener('error', done, { once: true })
+    }
+    if (pending === 0) {
+      clearTimeout(timer)
+      resolve()
+    }
+  })
+}
+
+async function openEntry(id, options = {}) {
   const entry = state.entries.get(id)
   if (!entry) return
-  rememberScroll()
+  if (!options.keepScroll) rememberScroll()
+  const tabId = state.activeTabId
+  const mode = active.mode
   state.currentId = id
   const token = ++openToken
+  const stale = () => token !== openToken || state.activeTabId !== tabId || state.currentId !== id
+  restoring = true
+  userScrolled = false
   renderList()
   saveLists()
   els.sheet.setAttribute('aria-busy', 'true')
   try {
     const file = await readEntryFile(entry, state.roots)
     const text = await file.text()
-    if (token !== openToken) return
-    await reader.show(text, entry, () => token !== openToken)
-    if (token !== openToken) return
-    els.stage.scrollTop = state.scroll[id] || 0
+    if (stale()) return
+    await reader.show(text, entry, stale)
+    if (stale()) return
+    const saved = readingScroll(active, mode, id)
+    els.stage.scrollTop = saved
+    await settleImages(els.content, 900)
+    if (stale() || userScrolled) return
+    els.stage.scrollTop = saved
+    const late = () => {
+      if (userScrolled || stale()) return
+      restoring = true
+      els.stage.scrollTop = saved
+      restoring = false
+    }
+    for (const image of els.content.querySelectorAll('img')) {
+      if (image.complete) continue
+      image.addEventListener('load', late, { once: true })
+      image.addEventListener('error', late, { once: true })
+    }
     shown = { id, mtime: file.lastModified, size: file.size, text }
     missingNotified = null
     retargetWatch(entry)
   } catch (error) {
-    if (token !== openToken) return
+    if (stale()) return
     shown = null
     retargetWatch(null)
+    reader.clear()
     reader.fail(messageFor(error))
     if (error?.name === 'NotAllowedError') await refreshPermission()
   } finally {
-    if (token === openToken) els.sheet.removeAttribute('aria-busy')
+    if (token === openToken) {
+      restoring = false
+      els.sheet.removeAttribute('aria-busy')
+    }
   }
 }
 
@@ -638,19 +796,22 @@ async function refreshFolders() {
     const additions = []
     const removals = []
     let seenDirty = false
-    for (const root of state.roots.values()) {
-      if (!(await canRead(root.handle))) continue
+    for (const root of rootsToScan()) {
+      if (!(await canRead(root.handle))) {
+        if (root.linked) markReconnect(root)
+        continue
+      }
       let found
       try {
         found = await collectMarkdown(root.handle)
       } catch (error) {
+        if (root.linked || error?.name === 'NotFoundError' || error?.name === 'SecurityError') {
+          if (root.linked) markReconnect(root)
+          continue
+        }
         if (error?.name === 'NotAllowedError') {
           await refreshPermission()
           return
-        }
-        if (error?.name === 'NotFoundError') {
-          for (const path of pathsGone(root.id)) removals.push({ rootId: root.id, path })
-          state.seen[root.id] = []
         }
         continue
       }
@@ -909,19 +1070,6 @@ async function openFiles() {
   }
 }
 
-async function openFolder() {
-  if (typeof window.showDirectoryPicker !== 'function') {
-    notify(t('folderNeedBrowser'))
-    return
-  }
-  try {
-    const dir = await window.showDirectoryPicker()
-    await appendDirectory(dir)
-  } catch (error) {
-    if (error?.name !== 'AbortError') notify(t('folderFail'))
-  }
-}
-
 async function openRelative(path) {
   const current = state.entries.get(state.currentId)
   if (!current?.rootKey || !path) return
@@ -977,6 +1125,10 @@ async function refreshPermission() {
 }
 
 async function grantPermission() {
+  if (reconnectRootId && nativeAvailable) {
+    requestNativeFolder('bind', reconnectRootId)
+    return
+  }
   for (const handle of pendingHandles) {
     try {
       await handle.requestPermission({ mode: 'read' })
@@ -1155,6 +1307,7 @@ function applyTheme(theme, rerender) {
   localStorage.setItem('mdreader.theme', next)
   setReaderTheme(next)
   paintTheme()
+  hostPost({ command: 'theme', value: next })
   if (rerender && state.currentId) openEntry(state.currentId)
 }
 
@@ -1174,6 +1327,9 @@ function applyLanguage() {
   $('clear-no').textContent = t('cancel')
   $('open-files').textContent = t('openFiles')
   $('open-folder').textContent = t('openFolder')
+  $('open-folder-tab').textContent = t('openFolderTab')
+  $('open-folder-tab').title = t('openFolderTab')
+  renderTabs()
   els.fontKicker.textContent = t('font')
   els.tabPlaylist.parentElement.setAttribute('aria-label', t('listKind'))
   els.labelPlaylist.textContent = t('list')
@@ -1229,7 +1385,44 @@ els.theme.addEventListener('click', () => {
 els.pagerPrev.addEventListener('click', () => step(-1))
 els.pagerNext.addEventListener('click', () => step(1))
 $('open-files').addEventListener('click', openFiles)
-$('open-folder').addEventListener('click', openFolder)
+$('open-folder').addEventListener('click', () => openFolder())
+$('open-folder-tab').addEventListener('click', () => openFolder({ newTab: true }))
+$('tabs').addEventListener('click', (event) => {
+  if (event.target.id === 'tab-add') {
+    createTab()
+    return
+  }
+  const tab = event.target.closest('[data-tab]')
+  if (!tab) return
+  if (event.target.dataset.action === 'close') {
+    closeTab(tab.dataset.tab)
+    return
+  }
+  activateTab(tab.dataset.tab)
+})
+$('tabs').addEventListener('dblclick', (event) => {
+  const tab = event.target.closest('[data-tab]')
+  if (!tab || event.target.dataset.action === 'close') return
+  beginRename(tab.dataset.tab)
+})
+$('tabs').addEventListener('contextmenu', (event) => {
+  const tab = event.target.closest('[data-tab]')
+  if (!tab) return
+  event.preventDefault()
+  showTabMenu(tab.dataset.tab, event.clientX, event.clientY)
+})
+$('tab-duplicate').addEventListener('click', () => {
+  $('tab-menu').hidden = true
+  if (menuTab) duplicateTab(menuTab)
+})
+$('tab-close-menu').addEventListener('click', () => {
+  $('tab-menu').hidden = true
+  if (menuTab) closeTab(menuTab)
+})
+document.addEventListener('click', () => { $('tab-menu').hidden = true })
+$('win-min').addEventListener('click', () => hostPost({ command: 'minimize' }))
+$('win-max').addEventListener('click', () => hostPost({ command: 'maximize' }))
+$('win-close').addEventListener('click', () => hostPost({ command: 'close' }))
 els.copyDocs.addEventListener('click', copyOpenDocuments)
 els.clear.addEventListener('click', askClear)
 $('clear-yes').addEventListener('click', clearPlaylist)
@@ -1242,7 +1435,16 @@ window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     closeFontMenu()
     cancelConfirm()
+    $('tab-menu').hidden = true
   }
+  if (!hostApi && event.ctrlKey && !event.altKey) {
+    const key = event.key.toLowerCase()
+    if (key === 't') { event.preventDefault(); createTab() }
+    else if (key === 'w' && !event.target.closest('input, textarea')) { event.preventDefault(); closeTab(active.id) }
+    else if (event.key === 'Tab') { event.preventDefault(); cycleTabs(event.shiftKey ? -1 : 1) }
+    else if (key === 'r') event.preventDefault()
+  }
+  if (event.key === 'F5') event.preventDefault()
   if (!event.altKey) return
   if (event.key === 'ArrowDown') {
     event.preventDefault()
@@ -1255,6 +1457,8 @@ window.addEventListener('keydown', (event) => {
 
 let scrollTimer = 0
 els.stage.addEventListener('scroll', () => {
+  if (restoring) return
+  userScrolled = true
   if (!state.currentId) return
   state.scroll[state.currentId] = els.stage.scrollTop
   clearTimeout(scrollTimer)
@@ -1276,37 +1480,397 @@ window.addEventListener('focus', () => {
   refreshFolders()
 })
 
+function rootsToScan() {
+  const ids = new Set(Object.keys(active.seen || {}))
+  for (const id of active.playlist) {
+    const entry = state.entries.get(id)
+    if (entry?.rootKey) ids.add(entry.rootKey)
+  }
+  return [...ids].map((id) => state.roots.get(id)).filter(Boolean)
+}
+
+function tabLabel(tab) {
+  if (tab.nameLocked && tab.name) return tab.name
+  for (const id of tab.playlist) {
+    const entry = state.entries.get(id)
+    const root = entry?.rootKey && state.roots.get(entry.rootKey)
+    if (root?.name) return root.name
+  }
+  const first = state.entries.get(tab.playlist[0])
+  if (first) return labelOf(first)
+  return tab.name || t('emptyTab')
+}
+
+function cleanTab(tab) {
+  tab.playlist = tab.playlist.filter((id) => state.entries.has(id))
+  for (const id of Object.keys(tab.scroll)) {
+    if (!tab.playlist.includes(id)) delete tab.scroll[id]
+  }
+  if (!state.entries.has(tab.selectedId)) tab.selectedId = tab.playlist[0] || null
+  if (!state.entries.has(tab.currentId)) tab.currentId = tab.mode === 'favorites' ? null : tab.selectedId
+  const seen = {}
+  for (const [id, paths] of Object.entries(tab.seen || {})) {
+    if (state.roots.has(id) && Array.isArray(paths) && paths.length) seen[id] = paths
+  }
+  tab.seen = seen
+}
+
+function renderTabs() {
+  const bar = $('tabs')
+  if (!bar) return
+  bar.replaceChildren()
+  for (const tab of state.tabs) {
+    const button = document.createElement('div')
+    button.className = `tab${tab.id === active.id ? ' is-active' : ''}`
+    button.dataset.tab = tab.id
+    button.setAttribute('role', 'tab')
+    button.setAttribute('aria-selected', tab.id === active.id ? 'true' : 'false')
+    const name = document.createElement('span')
+    name.className = 'tab-name'
+    name.textContent = tabLabel(tab)
+    const close = document.createElement('button')
+    close.type = 'button'
+    close.className = 'tab-x'
+    close.dataset.action = 'close'
+    close.setAttribute('aria-label', t('tabClose'))
+    close.textContent = '×'
+    button.append(name, close)
+    bar.append(button)
+  }
+  const add = document.createElement('button')
+  add.type = 'button'
+  add.id = 'tab-add'
+  add.setAttribute('aria-label', t('tabAdd'))
+  add.textContent = '+'
+  bar.append(add)
+  $('tab-duplicate').textContent = t('tabDuplicate')
+  $('tab-close-menu').textContent = t('tabCloseMenu')
+  $('win-min').setAttribute('aria-label', t('winMin'))
+  $('win-max').setAttribute('aria-label', t('winMax'))
+  $('win-close').setAttribute('aria-label', t('winClose'))
+}
+
+async function activateTab(id) {
+  if (!id || id === active.id) return
+  rememberScroll()
+  const next = state.tabs.find((tab) => tab.id === id)
+  if (!next) return
+  active = next
+  state.activeTabId = next.id
+  diskObserver?.disconnect?.()
+  diskObserver = null
+  renderTabs()
+  saveLists()
+  if (active.currentId && state.entries.has(active.currentId)) await openEntry(active.currentId, { keepScroll: true })
+  else {
+    reader.clear()
+    renderList()
+  }
+  refreshFolders()
+}
+
+async function createTab() {
+  const tab = blankTab()
+  const index = Math.max(0, state.tabs.findIndex((item) => item.id === active.id))
+  state.tabs.splice(index + 1, 0, tab)
+  await activateTab(tab.id)
+}
+
+async function closeTab(id) {
+  const index = state.tabs.findIndex((tab) => tab.id === id)
+  if (index < 0) return
+  if (state.tabs.length === 1) {
+    const fresh = blankTab()
+    state.tabs = [fresh]
+    active = fresh
+    state.activeTabId = fresh.id
+    reader.clear()
+    renderTabs()
+    renderList()
+    await saveLists()
+    await gcRoots()
+    return
+  }
+  const closing = state.tabs[index]
+  state.tabs.splice(index, 1)
+  if (closing.id === active.id) {
+    const neighbor = state.tabs[index] || state.tabs[index - 1]
+    active = neighbor
+    state.activeTabId = neighbor.id
+    renderTabs()
+    if (active.currentId && state.entries.has(active.currentId)) await openEntry(active.currentId, { keepScroll: true })
+    else {
+      reader.clear()
+      renderList()
+    }
+  } else {
+    renderTabs()
+  }
+  await saveLists()
+  await gcRoots()
+}
+
+function duplicateTab(id) {
+  const tab = state.tabs.find((item) => item.id === id) || active
+  const copy = blankTab({
+    ...tab,
+    id: undefined,
+    name: t('tabCopy', { name: tabLabel(tab) }),
+    nameLocked: true,
+    playlist: tab.playlist.slice(),
+    scroll: { ...tab.scroll },
+    favoriteScroll: { ...tab.favoriteScroll },
+    seen: { ...tab.seen },
+  })
+  const index = state.tabs.findIndex((item) => item.id === tab.id)
+  state.tabs.splice(index + 1, 0, copy)
+  activateTab(copy.id)
+}
+
+function focusOrCreateEmpty() {
+  if (!active.playlist.length && !active.currentId) {
+    renderTabs()
+    return
+  }
+  createTab()
+}
+
+function cycleTabs(delta) {
+  const index = state.tabs.findIndex((tab) => tab.id === active.id)
+  const next = state.tabs[(index + delta + state.tabs.length) % state.tabs.length]
+  if (next) activateTab(next.id)
+}
+
+let menuTab = null
+function showTabMenu(id, x, y) {
+  menuTab = id
+  const menu = $('tab-menu')
+  menu.hidden = false
+  menu.style.left = `${x}px`
+  menu.style.top = `${y}px`
+}
+
+function beginRename(id) {
+  const tab = state.tabs.find((item) => item.id === id)
+  const node = document.querySelector(`[data-tab="${id}"] .tab-name`)
+  if (!tab || !node) return
+  const input = document.createElement('input')
+  input.value = tabLabel(tab)
+  node.replaceChildren(input)
+  input.focus()
+  input.select()
+  const finish = (save) => {
+    if (save) {
+      tab.name = input.value.trim() || tabLabel(tab)
+      tab.nameLocked = true
+      saveLists()
+    }
+    renderTabs()
+  }
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') finish(true)
+    if (event.key === 'Escape') finish(false)
+  })
+  input.addEventListener('blur', () => finish(true))
+}
+
+const hostApi = window.chrome?.webview || null
+let nativeAvailable = false
+let pickPurpose = null
+let reconnectRootId = null
+let booted = false
+const hostQueue = []
+
+function hostPost(message) {
+  hostApi?.postMessage(message)
+}
+
+function markReconnect(root) {
+  if (!root) return
+  root.needsReconnect = true
+  reconnectRootId = root.id
+  els.perm.hidden = false
+  els.permText.textContent = t('reconnect')
+  $('perm-btn').textContent = t('reconnectBtn')
+}
+
+async function applyRebind(rootId, handle) {
+  const root = state.roots.get(rootId)
+  if (!root || !handle) {
+    if (root) markReconnect(root)
+    return
+  }
+  let same = true
+  if (root.handle) {
+    try { same = await root.handle.isSameEntry(handle) }
+    catch { same = true }
+  }
+  if (!same) {
+    hostPost({ command: 'unbind', rootId })
+    markReconnect(root)
+    notify(t('mismatch'))
+    return
+  }
+  try {
+    await handle.entries().next()
+  } catch {
+    markReconnect(root)
+    notify(t('linkFail'))
+    return
+  }
+  root.handle = handle
+  root.linked = true
+  root.needsReconnect = false
+  if (reconnectRootId === root.id) reconnectRootId = null
+  await refreshPermission()
+  const entry = state.entries.get(state.currentId)
+  if (entry?.rootKey === rootId && els.perm.hidden) await openEntry(state.currentId, { keepScroll: true })
+  else renderList()
+}
+
+async function acceptPick(handle) {
+  const purpose = pickPurpose
+  pickPurpose = null
+  if (!handle || !purpose) {
+    hostPost({ command: 'discard' })
+    return
+  }
+  if (purpose.purpose === 'bind') {
+    const root = state.roots.get(purpose.rootId)
+    let same = false
+    try { same = Boolean(root?.handle) && await root.handle.isSameEntry(handle) }
+    catch { same = false }
+    if (!root || !same) {
+      hostPost({ command: 'discard' })
+      notify(t('mismatch'))
+      return
+    }
+    root.handle = handle
+    root.linked = true
+    root.needsReconnect = false
+    if (reconnectRootId === root.id) reconnectRootId = null
+    hostPost({ command: 'bind', rootId: root.id })
+    await refreshPermission()
+    if (state.currentId) await openEntry(state.currentId, { keepScroll: true })
+    return
+  }
+  await appendDirectory(handle)
+  const root = [...state.roots.values()].find((item) => item.handle === handle)
+    || [...state.roots.values()].find((item) => item.linked)
+  if (root) {
+    root.linked = true
+    root.needsReconnect = false
+    hostPost({ command: 'bind', rootId: root.id })
+  } else {
+    hostPost({ command: 'discard' })
+  }
+}
+
+async function handleHost(event) {
+  const data = typeof event.data === 'string' ? JSON.parse(event.data) : (event.data || {})
+  if (data.kind === 'native') {
+    nativeAvailable = Boolean(data.available)
+    return
+  }
+  if (data.kind === 'rebind') {
+    await applyRebind(data.rootId, (event.additionalObjects || [])[0] || null)
+    return
+  }
+  if (data.kind === 'picked') {
+    await acceptPick((event.additionalObjects || [])[0] || null)
+    return
+  }
+  if (data.command === 'flush') {
+    rememberScroll()
+    await saveLists()
+    hostPost({ command: saveError ? 'flush-fail' : 'flush-done' })
+    return
+  }
+  if (data.command === 'new-tab') focusOrCreateEmpty()
+  if (data.command === 'close-tab' && !document.activeElement?.closest?.('input, textarea')) closeTab(active.id)
+  if (data.command === 'cycle') cycleTabs(data.delta || 1)
+  if (data.command === 'window' && $('win-max')) {
+    $('win-max').setAttribute('aria-label', data.maximized ? t('winRestore') : t('winMax'))
+  }
+}
+
+function onHostEvent(event) {
+  const data = typeof event.data === 'string' ? JSON.parse(event.data) : (event.data || {})
+  if (data.kind === 'native') {
+    nativeAvailable = Boolean(data.available)
+    return
+  }
+  if (!booted) {
+    hostQueue.push(event)
+    return
+  }
+  handleHost(event)
+}
+
+if (hostApi) {
+  document.documentElement.dataset.host = 'webview'
+  hostApi.addEventListener('message', onHostEvent)
+}
+
+function requestNativeFolder(purpose, rootId) {
+  pickPurpose = { purpose, rootId: rootId || null }
+  hostPost({ command: 'pick-folder' })
+}
+
+async function openFolder(options = {}) {
+  if (options.newTab) await createTab()
+  if (nativeAvailable) {
+    requestNativeFolder('new')
+    return
+  }
+  if (typeof window.showDirectoryPicker !== 'function') {
+    notify(t('folderNeedBrowser'))
+    return
+  }
+  try {
+    const dir = await window.showDirectoryPicker()
+    await appendDirectory(dir)
+  } catch (error) {
+    if (error?.name !== 'AbortError') notify(t('folderFail'))
+  }
+}
+
 async function boot() {
   const [saved, entries, roots] = await Promise.all([
     store.getMeta('state'),
     store.getAllEntries(),
     store.getAllRoots(),
   ])
-  for (const root of roots) state.roots.set(root.id, root)
+  for (const root of roots) state.roots.set(root.id, { ...root, linked: false, needsReconnect: false })
   for (const entry of entries) state.entries.set(entry.id, entry)
-  const known = (id) => state.entries.has(id)
-  state.playlist = (saved?.playlist || []).filter(known)
-  state.favorites = (saved?.favorites || []).filter(known)
-  state.currentId = known(saved?.currentId) ? saved.currentId : null
-  state.mode = saved?.mode === 'favorites' ? 'favorites' : 'playlist'
-  state.scroll = saved?.scroll || {}
-  state.seen = {}
-  if (saved?.seen && typeof saved.seen === 'object') {
-    for (const [id, paths] of Object.entries(saved.seen)) {
-      if (!state.roots.has(id) || !Array.isArray(paths)) continue
-      const list = paths.filter((path) => typeof path === 'string')
-      if (list.length) state.seen[id] = list
-    }
+  const tabs = Array.isArray(saved?.tabs) && saved.tabs.length
+    ? saved.tabs.map((tab) => blankTab(tab))
+    : [blankTab({
+      playlist: saved?.playlist,
+      currentId: saved?.currentId,
+      selectedId: saved?.currentId,
+      mode: saved?.mode,
+      scroll: saved?.scroll,
+      seen: saved?.seen,
+    })]
+  for (const tab of tabs) cleanTab(tab)
+  state.tabs = tabs
+  state.favorites = (saved?.favorites || []).filter((id) => state.entries.has(id))
+  const next = tabs.find((tab) => tab.id === saved?.activeTabId) || tabs[0]
+  active = next
+  state.activeTabId = next.id
+  booted = true
+  renderTabs()
+  setMode(active.mode)
+  while (hostQueue.length) await handleHost(hostQueue.shift())
+  for (const root of state.roots.values()) {
+    if (root.linked) watchRoot(root)
   }
-  for (const root of state.roots.values()) watchRoot(root)
-  setMode(state.mode)
   await refreshPermission()
-  if (state.currentId && els.perm.hidden) await openEntry(state.currentId)
+  if (reconnectRootId) markReconnect(state.roots.get(reconnectRootId))
+  if (state.currentId && els.perm.hidden) await openEntry(state.currentId, { keepScroll: true })
   else if (!state.currentId) reader.clear()
-  const dangling = (saved?.playlist || []).length !== state.playlist.length
-    || (saved?.favorites || []).length !== state.favorites.length
-    || (saved?.currentId && saved.currentId !== state.currentId)
-  if (dangling) await saveLists()
+  await saveLists()
   refreshFolders()
 }
 

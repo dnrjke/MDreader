@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>MDreader Native Handle Probe</title>
+</head>
+<body>
+<script>
+const phase = new URLSearchParams(location.search).get('phase') || 'grant'
+const DB = 'native-handles'
+
+function errorName(error) {
+  return error?.name || error?.constructor?.name || 'Error'
+}
+
+async function sha256(buffer) {
+  const digest = await crypto.subtle.digest('SHA-256', buffer)
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB, 1)
+    request.onupgradeneeded = () => {
+      const db = request.result
+      if (!db.objectStoreNames.contains('handles')) db.createObjectStore('handles')
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+function txDone(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error || new Error('abort'))
+  })
+}
+
+async function describe(handle) {
+  const info = { present: Boolean(handle) }
+  if (!handle) return info
+  try { info.ctor = handle.constructor?.name || null } catch (error) { info.ctorError = errorName(error) }
+  try { info.kind = handle.kind } catch (error) { info.kindError = errorName(error) }
+  try { info.name = handle.name } catch (error) { info.nameError = errorName(error) }
+  try { info.path = handle.path } catch (error) { info.pathError = errorName(error) }
+  try { info.query = await handle.queryPermission({ mode: 'read' }) }
+  catch (error) { info.queryError = errorName(error) }
+  info.requestedPermission = false
+  return info
+}
+
+async function readHandle(handle) {
+  try {
+    let fileHandle = handle
+    let listed = null
+    if (handle.kind === 'directory') {
+      const names = []
+      for await (const [name, child] of handle.entries()) {
+        names.push(child.kind + ':' + name)
+        if (!fileHandle || fileHandle === handle) {
+          if (child.kind === 'file' && /\.(md|markdown)$/i.test(name)) fileHandle = child
+        }
+        if (names.length >= 8) break
+      }
+      listed = names.length
+      if (fileHandle === handle) return { ok: false, error: 'NoMarkdown', listed }
+    }
+    const file = await fileHandle.getFile()
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    return { ok: true, bytes: bytes.byteLength, sha256: await sha256(bytes), fileName: file.name, listed }
+  } catch (error) {
+    return { ok: false, error: errorName(error), message: String(error?.message || '') }
+  }
+}
+
+async function saveHandles(directory, file) {
+  const db = await openDb()
+  const tx = db.transaction('handles', 'readwrite')
+  const store = tx.objectStore('handles')
+  if (directory) store.put(directory, 'dir')
+  if (file) store.put(file, 'file')
+  await txDone(tx)
+  db.close()
+}
+
+async function loadHandles() {
+  const db = await openDb()
+  const tx = db.transaction('handles', 'readonly')
+  const store = tx.objectStore('handles')
+  const dir = await new Promise((resolve, reject) => {
+    const request = store.get('dir')
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+  const file = await new Promise((resolve, reject) => {
+    const request = store.get('file')
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+  db.close()
+  return { dir, file }
+}
+
+async function inspect(directory, file, source) {
+  const dirInfo = await describe(directory)
+  const fileInfo = await describe(file)
+  return {
+    source,
+    directory: { ...dirInfo, read: directory ? await readHandle(directory) : null },
+    file: { ...fileInfo, read: file ? await readHandle(file) : null },
+  }
+}
+
+async function postReport(report) {
+  await fetch('/result', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(report),
+  })
+}
+
+if (window.chrome?.webview) {
+  chrome.webview.addEventListener('message', async (event) => {
+    const objects = event.additionalObjects || []
+    try {
+      const directory = objects[0] || null
+      const file = objects[1] || null
+      if (directory || file) await saveHandles(directory, file)
+      await postReport({
+        href: location.href,
+        ua: navigator.userAgent,
+        phase,
+        objectCount: objects.length,
+        fresh: await inspect(directory, file, 'host-message'),
+      })
+    } catch (error) {
+      await postReport({ href: location.href, phase, fatal: errorName(error) + (error?.message ? ': ' + error.message : '') })
+    }
+  })
+}
+
+if (phase === 'restore') {
+  loadHandles().then(async ({ dir, file }) => {
+    await postReport({
+      href: location.href,
+      ua: navigator.userAgent,
+      phase,
+      restored: await inspect(dir, file, 'indexeddb'),
+    })
+  }).catch(async (error) => {
+    await postReport({ href: location.href, phase, fatal: errorName(error) + (error?.message ? ': ' + error.message : '') })
+  })
+}
+</script>
+</body>
+</html>

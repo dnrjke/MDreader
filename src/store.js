@@ -1,20 +1,49 @@
 import { t } from './i18n.js'
 
 const DB_NAME = 'mdreader'
-const DB_VERSION = 1
+const DB_VERSION = 2
 
 function openDb() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION)
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (event) => {
       const db = req.result
       if (!db.objectStoreNames.contains('entries')) db.createObjectStore('entries', { keyPath: 'id' })
       if (!db.objectStoreNames.contains('roots')) db.createObjectStore('roots', { keyPath: 'id' })
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta')
+      if (event.oldVersion > 0 && event.oldVersion < 2) migrateSingleList(req.transaction)
     }
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
   })
+}
+
+function migrateSingleList(tx) {
+  const meta = tx.objectStore('meta')
+  const reading = meta.get('state')
+  reading.onsuccess = () => {
+    const saved = reading.result
+    if (saved && Array.isArray(saved.tabs)) return
+    const tabId = crypto.randomUUID()
+    const playlist = Array.isArray(saved?.playlist) ? saved.playlist.filter((id) => typeof id === 'string') : []
+    const currentId = typeof saved?.currentId === 'string' ? saved.currentId : null
+    meta.put({
+      activeTabId: tabId,
+      favorites: Array.isArray(saved?.favorites) ? saved.favorites.filter((id) => typeof id === 'string') : [],
+      tabs: [{
+        id: tabId,
+        name: '',
+        nameLocked: false,
+        playlist,
+        selectedId: currentId,
+        currentId,
+        mode: saved?.mode === 'favorites' ? 'favorites' : 'playlist',
+        scroll: saved?.scroll && typeof saved.scroll === 'object' ? saved.scroll : {},
+        favoriteScroll: {},
+        seen: saved?.seen && typeof saved.seen === 'object' ? saved.seen : {},
+      }],
+    }, 'state')
+  }
 }
 
 function txDone(tx) {

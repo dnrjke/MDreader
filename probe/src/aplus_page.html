@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>MDreader A prime Probe</title>
+</head>
+<body>
+<script>
+const phase = new URLSearchParams(location.search).get('phase') || 'bind'
+const pending = []
+let snapshot = null
+let busy = false
+
+function errorName(error) {
+  return error?.name || 'Error'
+}
+
+async function sha256(buffer) {
+  const digest = await crypto.subtle.digest('SHA-256', buffer)
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('mdreader')
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+function getAll(db, store) {
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(store, 'readonly').objectStore(store).getAll()
+    request.onsuccess = () => resolve(request.result || [])
+    request.onerror = () => reject(request.error)
+  })
+}
+
+function getKey(db, store, key) {
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(store, 'readonly').objectStore(store).get(key)
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function fileFromDirectory(directory, relativePath) {
+  const parts = String(relativePath || '').split('/').filter(Boolean)
+  let dir = directory
+  for (const segment of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(segment)
+  return dir.getFileHandle(parts[parts.length - 1])
+}
+
+async function loadSnapshot() {
+  const db = await openDb()
+  const roots = db.objectStoreNames.contains('roots') ? await getAll(db, 'roots') : []
+  const entries = db.objectStoreNames.contains('entries') ? await getAll(db, 'entries') : []
+  const state = db.objectStoreNames.contains('meta') ? await getKey(db, 'meta', 'state') : null
+  db.close()
+  const byId = new Map(entries.map((entry) => [entry.id, entry]))
+  const playlist = (state?.playlist || []).map((id) => {
+    const entry = byId.get(id)
+    return entry ? {
+      id,
+      name: entry.name || '',
+      relativePath: entry.relativePath || '',
+      rootKey: entry.rootKey || null,
+    } : { id, missing: true }
+  })
+  const rootInfo = []
+  for (const root of roots) {
+    let query = null
+    let queryError = null
+    try { query = await root.handle.queryPermission({ mode: 'read' }) }
+    catch (error) { queryError = errorName(error) }
+    rootInfo.push({
+      id: root.id,
+      name: root.name || '',
+      query,
+      queryError,
+      kind: root.handle?.kind || null,
+      handle: root.handle || null,
+    })
+  }
+  return {
+    roots: rootInfo,
+    playlist,
+    favorites: state?.favorites || [],
+    currentId: state?.currentId || null,
+    mode: state?.mode || null,
+    scroll: state?.scroll || {},
+  }
+}
+
+async function post(path, body) {
+  await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+function publicSnapshot(source) {
+  return {
+    roots: source.roots.map((root) => ({
+      id: root.id,
+      name: root.name,
+      query: root.query,
+      queryError: root.queryError,
+      kind: root.kind,
+    })),
+    playlist: source.playlist,
+    favorites: source.favorites,
+    currentId: source.currentId,
+    mode: source.mode,
+    scroll: source.scroll,
+  }
+}
+
+async function onRebind(event) {
+  const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data
+  if (!data || data.kind !== 'rebind') return
+  const handle = (event.additionalObjects || [])[0] || null
+  const root = snapshot.roots.find((item) => item.id === data.rootId) || null
+  let same = null
+  let sameError = null
+  if (root?.handle && handle) {
+    try { same = await root.handle.isSameEntry(handle) }
+    catch (error) { sameError = errorName(error) + (error?.message ? ': ' + error.message : '') }
+  }
+  let freshQuery = null
+  let freshQueryError = null
+  if (handle) {
+    try { freshQuery = await handle.queryPermission({ mode: 'read' }) }
+    catch (error) { freshQueryError = errorName(error) }
+  }
+  const reads = []
+  for (const entry of snapshot.playlist) {
+    if (!entry.rootKey || entry.rootKey !== data.rootId || !entry.relativePath) continue
+    try {
+      const fileHandle = await fileFromDirectory(handle, entry.relativePath)
+      const file = await fileHandle.getFile()
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      reads.push({ id: entry.id, relativePath: entry.relativePath, ok: true, bytes: bytes.byteLength, sha256: await sha256(bytes) })
+    } catch (error) {
+      reads.push({
+        id: entry.id,
+        relativePath: entry.relativePath,
+        ok: false,
+        error: errorName(error),
+        message: String(error?.message || ''),
+      })
+    }
+  }
+  await post('/result', {
+    phase,
+    href: location.href,
+    requestedPermission: false,
+    rootId: data.rootId,
+    same,
+    sameError,
+    freshQuery,
+    freshQueryError,
+    objectCount: (event.additionalObjects || []).length,
+    snapshot: publicSnapshot(snapshot),
+    reads,
+  })
+}
+
+async function pump() {
+  if (!snapshot || busy) return
+  busy = true
+  while (pending.length) await onRebind(pending.shift())
+  busy = false
+}
+
+if (window.chrome?.webview) {
+  chrome.webview.addEventListener('message', (event) => {
+    pending.push(event)
+    pump()
+  })
+}
+
+loadSnapshot().then(async (loaded) => {
+  snapshot = loaded
+  await post('/library', { phase, snapshot: publicSnapshot(loaded) })
+  await pump()
+}).catch(async (error) => {
+  await post('/result', { phase, fatal: errorName(error) + (error?.message ? ': ' + error.message : '') })
+})
+</script>
+</body>
+</html>
