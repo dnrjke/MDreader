@@ -129,6 +129,23 @@ export function createStore() {
     })
   }
 
+  async function loadLibrary() {
+    const database = await db()
+    return new Promise((resolve, reject) => {
+      const tx = database.transaction(['meta', 'entries', 'roots'], 'readonly')
+      const saved = tx.objectStore('meta').get('state')
+      const entries = tx.objectStore('entries').getAll()
+      const roots = tx.objectStore('roots').getAll()
+      const out = { saved: null, entries: [], roots: [] }
+      saved.onsuccess = () => { out.saved = saved.result }
+      entries.onsuccess = () => { out.entries = entries.result || [] }
+      roots.onsuccess = () => { out.roots = roots.result || [] }
+      tx.oncomplete = () => resolve(out)
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error || new Error(t('saveAbort')))
+    })
+  }
+
   async function deleteRoots(ids) {
     if (!ids.length) return
     const database = await db()
@@ -138,5 +155,5 @@ export function createStore() {
     await txDone(tx)
   }
 
-  return { getMeta, setMeta, putEntries, deleteEntries, getAllEntries, putRoot, getAllRoots, deleteRoots }
+  return { getMeta, setMeta, putEntries, deleteEntries, getAllEntries, putRoot, getAllRoots, deleteRoots, loadLibrary }
 }

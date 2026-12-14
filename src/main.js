@@ -319,8 +319,7 @@ function stickPane(pane) {
 
 function layoutFrames() {
   const focus = immersedPane()
-  if (focus) placeSingle(focus)
-  else if (active.panes.length === 1) placeSingle(active.panes[0])
+  if (!focus && active.panes.length === 1) placeSingle(active.panes[0])
   let right = 0
   const joins = focus ? [] : joinedPairs()
   const hidden = new Set()
@@ -403,20 +402,23 @@ function immersedPane() {
 }
 
 function restoreImmerseGeometry() {
-  if (!immerseBackup) return
-  const pane = active.panes.find((item) => item.id === immerseBackup.id)
+  const backup = immerseBackup
+  if (!backup) return null
+  const pane = active.panes.find((item) => item.id === backup.id)
   if (pane) {
-    pane.x = immerseBackup.x
-    pane.width = immerseBackup.width
+    pane.x = backup.x
+    pane.width = backup.width
   }
   immerseBackup = null
+  return backup
 }
 
 function endImmersion() {
-  restoreImmerseGeometry()
+  const backup = restoreImmerseGeometry()
   immersedId = null
   document.documentElement.classList.remove('is-immersed')
   syncPanes()
+  if (backup && typeof backup.scrollLeft === 'number') els.stage.scrollLeft = backup.scrollLeft
   renderList()
   saveLists()
 }
@@ -429,15 +431,20 @@ function toggleImmersion(paneId) {
     return
   }
   if (immerseBackup && immerseBackup.id !== pane.id) restoreImmerseGeometry()
-  if (!immerseBackup) immerseBackup = { id: pane.id, x: pane.x, width: pane.width }
+  const sheet = els.stage.querySelector(`.sheet[data-pane="${pane.id}"]`)
+  const screenLeft = sheet ? sheet.getBoundingClientRect().left : null
+  if (!immerseBackup) {
+    immerseBackup = { id: pane.id, x: pane.x, width: pane.width, scrollLeft: els.stage.scrollLeft }
+  }
   immersedId = pane.id
   active.activePaneId = pane.id
   active.currentId = pane.entryId || null
   document.documentElement.classList.add('is-immersed')
+  if (screenLeft != null) pane.x = screenLeft - els.stage.getBoundingClientRect().left
   syncPanes()
+  els.stage.scrollLeft = 0
   renderList()
   saveLists()
-  els.stage.scrollLeft = Math.max(0, (pane.x || 0) - 16)
 }
 
 function oneHeadingBand(scope) {
@@ -712,6 +719,12 @@ function notify(message) {
   showToast(message)
 }
 
+function paintMode() {
+  const favorites = active.mode === 'favorites'
+  els.tabPlaylist.setAttribute('aria-selected', favorites ? 'false' : 'true')
+  els.tabFavorites.setAttribute('aria-selected', favorites ? 'true' : 'false')
+}
+
 function setMode(mode) {
   const next = mode === 'favorites' ? 'favorites' : 'playlist'
   const backToList = next === 'playlist' && active.mode === 'favorites'
@@ -720,8 +733,7 @@ function setMode(mode) {
   if (backToList) {
     active.currentId = active.selectedId && state.entries.has(active.selectedId) ? active.selectedId : (active.playlist[0] || null)
   }
-  els.tabPlaylist.setAttribute('aria-selected', next === 'playlist' ? 'true' : 'false')
-  els.tabFavorites.setAttribute('aria-selected', next === 'favorites' ? 'true' : 'false')
+  paintMode()
   saveLists()
   if (backToList && active.currentId) openEntry(active.currentId, { keepScroll: true })
   else renderList()
@@ -1081,6 +1093,7 @@ let shown = null
 let refreshing = false
 let refreshAgain = false
 let refreshTimer = 0
+let booted = false
 let missingNotified = null
 let diskObserver = null
 let watchGen = 0
@@ -1121,14 +1134,44 @@ function settleImages(root, ms) {
   })
 }
 
+function paneHasDoc(pane) {
+  return Boolean(pane?.entryId && state.entries.has(pane.entryId))
+}
+
+function paneInView(pane) {
+  if (!pane || typeof pane.x !== 'number') return false
+  const left = els.stage.scrollLeft
+  const right = left + els.stage.clientWidth
+  const overlap = Math.min(pane.x + (pane.width || 0), right) - Math.max(pane.x, left)
+  return overlap > 48
+}
+
+function dropBlankPanes(keepId) {
+  const blanks = active.panes.filter((pane) => pane.id !== keepId && !paneHasDoc(pane))
+  if (!blanks.length) return
+  for (const pane of blanks) paneEpoch.set(pane.id, (paneEpoch.get(pane.id) || 0) + 1)
+  active.panes = active.panes.filter((pane) => pane.id === keepId || paneHasDoc(pane))
+  if (!active.panes.some((pane) => pane.id === active.activePaneId)) active.activePaneId = keepId
+}
+
 function placeEntry(id, options = {}) {
-  const existing = active.panes.find((pane) => pane.entryId === id)
+  const existing = active.panes.find((pane) => pane.entryId === id && state.entries.has(id))
   if (options.beside) {
     if (existing) {
       active.activePaneId = existing.id
       active.currentId = id
+      dropBlankPanes(existing.id)
       return existing
     }
+    const anchor = activePane()
+    if (anchor && !paneHasDoc(anchor)) {
+      anchor.entryId = id
+      active.activePaneId = anchor.id
+      active.currentId = id
+      dropBlankPanes(anchor.id)
+      return anchor
+    }
+    dropBlankPanes(anchor?.id)
     const pane = { id: crypto.randomUUID(), entryId: id, width: 0, x: null }
     const at = Math.max(0, active.panes.findIndex((item) => item.id === active.activePaneId))
     active.panes.splice(at + 1, 0, pane)
@@ -1138,15 +1181,18 @@ function placeEntry(id, options = {}) {
     return pane
   }
   const requested = options.paneId && active.panes.find((pane) => pane.id === options.paneId)
-  const pane = requested || activePane()
-  if (existing && existing.id !== pane.id) {
+  const onScreen = active.panes.find((pane) => paneInView(pane) && !paneHasDoc(pane))
+  const pane = requested || onScreen || active.panes.find((item) => !paneHasDoc(item)) || activePane()
+  if (existing && existing.id !== pane.id && paneHasDoc(pane)) {
     active.activePaneId = existing.id
     active.currentId = id
+    dropBlankPanes(existing.id)
     return existing
   }
   pane.entryId = id
   active.activePaneId = pane.id
   active.currentId = id
+  dropBlankPanes(pane.id)
   return pane
 }
 
@@ -1219,6 +1265,7 @@ async function openEntry(id, options = {}) {
   if (!options.keepScroll) rememberScroll()
   const pane = placeEntry(id, options)
   syncPanes()
+  revealPane(pane)
   paintPager()
   renderList()
   saveLists()
@@ -1274,6 +1321,9 @@ function closeBeside() {
   active.panes = [keep]
   active.activePaneId = keep.id
   active.currentId = null
+  immersedId = null
+  immerseBackup = null
+  document.documentElement.classList.remove('is-immersed')
   shown = null
   retargetWatch(null)
   syncPanes()
@@ -1407,7 +1457,8 @@ async function refreshCurrent() {
 
 function armWatch() {
   clearInterval(refreshTimer)
-  if (document.hidden) return
+  refreshTimer = 0
+  if (!booted || document.hidden) return
   refreshTimer = setInterval(() => {
     refreshCurrent()
     refreshFolders()
@@ -1843,15 +1894,14 @@ async function refreshPermission() {
       handles.push(entry.fileHandle)
     }
   }
-  pendingHandles = []
-  for (const handle of handles) {
+  const checks = await Promise.all(handles.map(async (handle) => {
     try {
-      const permission = await handle.queryPermission({ mode: 'read' })
-      if (permission !== 'granted') pendingHandles.push(handle)
+      return (await handle.queryPermission({ mode: 'read' })) === 'granted' ? null : handle
     } catch {
-      pendingHandles.push(handle)
+      return handle
     }
-  }
+  }))
+  pendingHandles = checks.filter(Boolean)
   els.perm.hidden = pendingHandles.length === 0
 }
 
@@ -2942,7 +2992,6 @@ mountOverlayScroll(els.list, els.rail, 'y')
 mountOverlayScroll(els.stage, $('stage-wrap'), 'y')
 bindDocScroll()
 activeView()?.reader.clear()
-armWatch()
 document.addEventListener('visibilitychange', () => {
   armWatch()
   if (!document.hidden) {
@@ -2977,22 +3026,46 @@ function tabLabel(tab) {
 }
 
 function cleanTab(tab) {
-  tab.playlist = tab.playlist.filter((id) => state.entries.has(id))
+  let dirty = false
+  const playlist = tab.playlist.filter((id) => state.entries.has(id))
+  if (playlist.length !== tab.playlist.length) dirty = true
+  tab.playlist = playlist
   for (const id of Object.keys(tab.scroll)) {
-    if (!tab.playlist.includes(id)) delete tab.scroll[id]
+    if (!tab.playlist.includes(id)) {
+      delete tab.scroll[id]
+      dirty = true
+    }
   }
-  if (!state.entries.has(tab.selectedId)) tab.selectedId = tab.playlist[0] || null
-  tab.panes = (tab.panes || []).filter((pane) => !pane.entryId || state.entries.has(pane.entryId))
-  if (!tab.panes.length) tab.panes = [{ id: crypto.randomUUID(), entryId: null, width: 0, x: null }]
-  if (!tab.panes.some((pane) => pane.id === tab.activePaneId)) tab.activePaneId = tab.panes[0].id
+  if (!state.entries.has(tab.selectedId)) {
+    const next = tab.playlist[0] || null
+    if (tab.selectedId !== next) dirty = true
+    tab.selectedId = next
+  }
+  const panes = (tab.panes || []).filter((pane) => !pane.entryId || state.entries.has(pane.entryId))
+  if (panes.length !== (tab.panes || []).length) dirty = true
+  tab.panes = panes
+  if (!tab.panes.length) {
+    tab.panes = [{ id: crypto.randomUUID(), entryId: null, width: 0, x: null }]
+    dirty = true
+  }
+  if (!tab.panes.some((pane) => pane.id === tab.activePaneId)) {
+    tab.activePaneId = tab.panes[0].id
+    dirty = true
+  }
   const pane = tab.panes.find((item) => item.id === tab.activePaneId) || tab.panes[0]
-  if (!pane.entryId && tab.mode !== 'favorites' && state.entries.has(tab.selectedId)) pane.entryId = tab.selectedId
+  if (!pane.entryId && tab.mode !== 'favorites' && state.entries.has(tab.selectedId)) {
+    pane.entryId = tab.selectedId
+    dirty = true
+  }
+  if (tab.currentId !== pane.entryId) dirty = true
   tab.currentId = pane.entryId
   const seen = {}
   for (const [id, paths] of Object.entries(tab.seen || {})) {
     if (state.roots.has(id) && Array.isArray(paths) && paths.length) seen[id] = paths
   }
+  if (Object.keys(tab.seen || {}).length !== Object.keys(seen).length) dirty = true
   tab.seen = seen
+  return dirty
 }
 
 function renderTabs() {
@@ -3169,7 +3242,6 @@ const hostApi = window.chrome?.webview || null
 let nativeAvailable = false
 let pickPurpose = null
 let reconnectRootId = null
-let booted = false
 const hostQueue = []
 
 function hostPost(message) {
@@ -3327,42 +3399,43 @@ async function openFolder(options = {}) {
 }
 
 async function boot() {
-  const [saved, entries, roots] = await Promise.all([
-    store.getMeta('state'),
-    store.getAllEntries(),
-    store.getAllRoots(),
-  ])
-  for (const root of roots) state.roots.set(root.id, { ...root, linked: false, needsReconnect: false })
-  for (const entry of entries) state.entries.set(entry.id, entry)
-  const tabs = Array.isArray(saved?.tabs) && saved.tabs.length
-    ? saved.tabs.map((tab) => blankTab(tab))
-    : [blankTab({
-      playlist: saved?.playlist,
-      currentId: saved?.currentId,
-      selectedId: saved?.currentId,
-      mode: saved?.mode,
-      scroll: saved?.scroll,
-      seen: saved?.seen,
-    })]
-  for (const tab of tabs) cleanTab(tab)
-  state.tabs = tabs
-  state.favorites = (saved?.favorites || []).filter((id) => state.entries.has(id))
-  const next = tabs.find((tab) => tab.id === saved?.activeTabId) || tabs[0]
-  active = next
-  state.activeTabId = next.id
-  booted = true
-  renderTabs()
-  setMode(active.mode)
-  while (hostQueue.length) await handleHost(hostQueue.shift())
-  for (const root of state.roots.values()) {
-    if (root.linked) watchRoot(root)
+  try {
+    const { saved, entries, roots } = await store.loadLibrary()
+    for (const root of roots) state.roots.set(root.id, { ...root, linked: false, needsReconnect: false })
+    for (const entry of entries) state.entries.set(entry.id, entry)
+    const tabs = Array.isArray(saved?.tabs) && saved.tabs.length
+      ? saved.tabs.map((tab) => blankTab(tab))
+      : [blankTab({
+        playlist: saved?.playlist,
+        currentId: saved?.currentId,
+        selectedId: saved?.currentId,
+        mode: saved?.mode,
+        scroll: saved?.scroll,
+        seen: saved?.seen,
+      })]
+    let dirty = (saved?.favorites || []).length !== (saved?.favorites || []).filter((id) => state.entries.has(id)).length
+    for (const tab of tabs) dirty = cleanTab(tab) || dirty
+    state.tabs = tabs
+    state.favorites = (saved?.favorites || []).filter((id) => state.entries.has(id))
+    const next = tabs.find((tab) => tab.id === saved?.activeTabId) || tabs[0]
+    active = next
+    state.activeTabId = next.id
+    booted = true
+    renderTabs()
+    paintMode()
+    while (hostQueue.length) await handleHost(hostQueue.shift())
+    for (const root of state.roots.values()) {
+      if (root.linked) watchRoot(root)
+    }
+    await refreshPermission()
+    if (reconnectRootId) markReconnect(state.roots.get(reconnectRootId))
+    if (els.perm.hidden) await presentPanes()
+    else syncPanes()
+    if (dirty) saveLists()
+    refreshFolders()
+  } finally {
+    armWatch()
   }
-  await refreshPermission()
-  if (reconnectRootId) markReconnect(state.roots.get(reconnectRootId))
-  if (els.perm.hidden) await presentPanes()
-  else syncPanes()
-  await saveLists()
-  refreshFolders()
 }
 
 boot().catch(() => {
