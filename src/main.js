@@ -1,5 +1,5 @@
 import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css'
-import 'github-markdown-css/github-markdown-light.css'
+import 'github-markdown-css/github-markdown.css'
 import 'highlight.js/styles/github.css'
 import './style.css'
 import { createStore } from './store.js'
@@ -12,7 +12,7 @@ import {
   sameFile,
   sameFileFast,
 } from './files.js'
-import { createReader, setReaderFont } from './reader.js'
+import { createReader, setReaderFont, setReaderTheme } from './reader.js'
 import { loadLayout, mountLayout } from './layout.js'
 import { FONT_PRESETS, fontSample, presetById } from './fonts.js'
 import { getLang, loadLang, setLang, t } from './i18n.js'
@@ -53,6 +53,7 @@ const els = {
   tabPlaylist: $('tab-playlist'),
   tabFavorites: $('tab-favorites'),
   lang: $('lang'),
+  theme: $('theme'),
   railTitle: $('rail-title'),
   clearNote: $('clear-note'),
   fontKicker: $('font-kicker'),
@@ -1141,12 +1142,29 @@ async function chooseFont(id, rerender) {
   if (rerender && state.currentId) await openEntry(state.currentId)
 }
 
+function paintTheme() {
+  const dark = document.documentElement.dataset.theme === 'dark'
+  els.theme.setAttribute('aria-pressed', dark ? 'true' : 'false')
+  els.theme.title = t('themeTitle')
+  els.theme.setAttribute('aria-label', t(dark ? 'themeDark' : 'themeLight'))
+}
+
+function applyTheme(theme, rerender) {
+  const next = theme === 'dark' ? 'dark' : 'light'
+  document.documentElement.dataset.theme = next
+  localStorage.setItem('mdreader.theme', next)
+  setReaderTheme(next)
+  paintTheme()
+  if (rerender && state.currentId) openEntry(state.currentId)
+}
+
 function applyLanguage() {
   const code = getLang()
   document.documentElement.lang = code
   els.lang.textContent = code === 'ko' ? 'KO' : 'EN'
   els.lang.title = t('langTitle')
   els.lang.setAttribute('aria-label', t('langLabel'))
+  paintTheme()
   els.railTitle.textContent = t('railTitle')
   els.copyDocs.textContent = t('copy')
   els.copyDocs.title = t('copyTitle')
@@ -1171,6 +1189,7 @@ function applyLanguage() {
   if (!state.currentId) reader.clear()
 }
 
+setReaderTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')
 applyLanguage()
 chooseFont(localStorage.getItem('mdreader.font') || 'pretendard', false)
 
@@ -1200,6 +1219,11 @@ els.lang.addEventListener('click', () => {
   closeFontMenu()
   setLang(getLang() === 'en' ? 'ko' : 'en')
   applyLanguage()
+})
+
+els.theme.addEventListener('click', () => {
+  closeFontMenu()
+  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark', true)
 })
 
 els.pagerPrev.addEventListener('click', () => step(-1))

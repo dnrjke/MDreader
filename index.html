@@ -9,6 +9,7 @@
       try {
         var lang = localStorage.getItem('mdreader.lang')
         document.documentElement.lang = lang === 'ko' ? 'ko' : 'en'
+        document.documentElement.dataset.theme = localStorage.getItem('mdreader.theme') === 'dark' ? 'dark' : 'light'
         var raw = localStorage.getItem('mdreader.layout')
         if (raw) {
           var layout = JSON.parse(raw)
@@ -21,6 +22,7 @@
     </script>
     <style>
       html, body { height: 100%; margin: 0; background: #e7e5e4; }
+      html[data-theme="dark"], html[data-theme="dark"] body { background: #0c0c0c; }
       html:not([data-ready]) #sheet { visibility: hidden; }
     </style>
   </head>
@@ -56,6 +58,15 @@
             </button>
             <ul id="font-menu" class="font-menu" role="listbox" hidden></ul>
           </div>
+          <button type="button" id="theme" class="theme-btn" title="Color theme" aria-label="Color theme, light" aria-pressed="false">
+            <svg class="icon-moon" viewBox="0 0 16 16" aria-hidden="true">
+              <path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M9.1 2.1a5.15 5.15 0 1 0 4.8 7.5A4.35 4.35 0 0 1 9.1 2.1z"/>
+            </svg>
+            <svg class="icon-sun" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.35" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M8 1.7v1.5M8 12.8v1.5M1.7 8h1.5M12.8 8h1.5M3.5 3.5l1.05 1.05M11.45 11.45l1.05 1.05M12.5 3.5l-1.05 1.05M4.55 11.45l-1.05 1.05"/>
+            </svg>
+          </button>
           <button type="button" id="lang" class="lang-btn" title="Language" aria-label="Language, English">EN</button>
         </div>
         <div class="switch" role="tablist" aria-label="Which list">

@@ -8,18 +8,52 @@ marked.use({ gfm: true, breaks: false })
 let mermaidApi
 let highlighter
 let readerFont = 'Pretendard, "Pretendard Variable", sans-serif'
+let readerTheme = 'light'
 
 function mermaidConfig() {
+  const dark = readerTheme === 'dark'
   return {
     startOnLoad: false,
     securityLevel: 'strict',
-    theme: 'neutral',
+    theme: dark ? 'dark' : 'neutral',
     fontFamily: readerFont,
+    themeVariables: dark ? {
+      darkMode: true,
+      background: '#141414',
+      primaryColor: '#1a1a1a',
+      primaryTextColor: '#cccccc',
+      primaryBorderColor: '#3a3a3a',
+      secondaryColor: '#161616',
+      secondaryTextColor: '#cccccc',
+      secondaryBorderColor: '#3a3a3a',
+      tertiaryColor: '#111111',
+      tertiaryTextColor: '#cccccc',
+      tertiaryBorderColor: '#3a3a3a',
+      lineColor: '#767676',
+      textColor: '#cccccc',
+      mainBkg: '#141414',
+      nodeBorder: '#3a3a3a',
+      clusterBkg: '#111111',
+      titleColor: '#f2f2f2',
+      edgeLabelBackground: '#0c0c0c',
+      actorBkg: '#1a1a1a',
+      actorBorder: '#3a3a3a',
+      actorTextColor: '#cccccc',
+      signalColor: '#cccccc',
+      noteBkgColor: '#1c1c1c',
+      noteTextColor: '#cccccc',
+      noteBorderColor: '#3a3a3a',
+    } : {},
   }
 }
 
 export function setReaderFont(family) {
   readerFont = family
+  mermaidApi?.initialize(mermaidConfig())
+}
+
+export function setReaderTheme(theme) {
+  readerTheme = theme === 'dark' ? 'dark' : 'light'
   mermaidApi?.initialize(mermaidConfig())
 }
 

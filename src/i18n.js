@@ -4,6 +4,9 @@ const STR = {
   en: {
     langLabel: 'Language, English',
     langTitle: 'Language',
+    themeTitle: 'Color theme',
+    themeLight: 'Color theme, light',
+    themeDark: 'Color theme, dark',
     railTitle: 'List',
     copy: 'Copy',
     copyTitle: 'Copy the documents in the list to the clipboard',
@@ -82,6 +85,9 @@ const STR = {
   ko: {
     langLabel: '언어, 한국어',
     langTitle: '언어',
+    themeTitle: '색',
+    themeLight: '색, 밝은 화면',
+    themeDark: '색, 어두운 화면',
     railTitle: '목록',
     copy: '복사',
     copyTitle: '목록의 문서를 클립보드에 복사',
