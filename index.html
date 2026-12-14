@@ -7,13 +7,17 @@
     <title>MDreader</title>
     <script>
       try {
-        var lang = localStorage.getItem('mdreader.lang')
-        document.documentElement.lang = lang === 'ko' ? 'ko' : 'en'
-        document.documentElement.dataset.theme = localStorage.getItem('mdreader.theme') === 'dark' ? 'dark' : 'light'
+        var lang = localStorage.getItem('mdreader.lang') || 'en'
+        var known = ['en', 'ko', 'ja', 'zh-CN', 'zh-TW', 'es', 'fr', 'de', 'pt-BR', 'ru']
+        document.documentElement.lang = known.indexOf(lang) >= 0 ? lang : 'en'
+        var theme = localStorage.getItem('mdreader.theme') || 'light'
+        var themes = ['light', 'sepia', 'gray', 'dim', 'dark']
+        document.documentElement.dataset.theme = themes.indexOf(theme) >= 0 ? theme : 'light'
         var raw = localStorage.getItem('mdreader.layout')
         if (raw) {
           var layout = JSON.parse(raw)
           document.documentElement.dataset.rail = layout.railSide === 'right' ? 'right' : 'left'
+          document.documentElement.dataset.railOpen = layout.railOpen === false ? 'false' : 'true'
           if (layout.railWidth) {
             document.documentElement.style.setProperty('--rail-width', layout.railWidth + 'px')
           }
@@ -22,6 +26,9 @@
     </script>
     <style>
       html, body { height: 100%; margin: 0; background: #e7e5e4; }
+      html[data-theme="sepia"], html[data-theme="sepia"] body { background: #efe6d2; }
+      html[data-theme="gray"], html[data-theme="gray"] body { background: #454547; }
+      html[data-theme="dim"], html[data-theme="dim"] body { background: #1c2128; }
       html[data-theme="dark"], html[data-theme="dark"] body { background: #0c0c0c; }
       html:not([data-ready]) #sheet { visibility: hidden; }
     </style>
@@ -30,6 +37,23 @@
     <header id="window-bar">
       <div id="tabs" role="tablist" aria-label="Playlists"></div>
       <div id="window-drag"></div>
+      <div id="read-controls">
+        <button type="button" id="pager-prev" disabled aria-label="Previous">&#8249;</button>
+        <button type="button" id="pager-next" disabled aria-label="Next">&#8250;</button>
+        <button type="button" id="close-beside" hidden aria-label="Close beside">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+            <rect x="1.4" y="3.2" width="5" height="9.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/>
+            <rect x="9.6" y="3.2" width="5" height="9.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/>
+            <path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" d="M3.2 12.2 12.8 3.8"/>
+          </svg>
+        </button>
+        <button type="button" id="rail-toggle" aria-pressed="true" aria-label="List">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+            <rect x="1.5" y="2" width="13" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+            <path stroke="currentColor" stroke-width="1.4" d="M6 2v12"/>
+          </svg>
+        </button>
+      </div>
       <div id="win-controls">
         <button type="button" id="win-min" aria-label="Minimize">&#8211;</button>
         <button type="button" id="win-max" aria-label="Maximize">&#9633;</button>
@@ -40,6 +64,41 @@
       <button type="button" id="tab-duplicate">Duplicate</button>
       <button type="button" id="tab-close-menu">Close</button>
     </div>
+    <div id="list-menu" class="tab-menu" hidden>
+      <button type="button" id="list-beside">Open beside</button>
+      <button type="button" id="list-folder-beside" hidden>Open folder beside</button>
+    </div>
+    <div id="app-menu" class="app-menu" hidden>
+      <button type="button" data-cmd="files"></button>
+      <button type="button" data-cmd="folder"></button>
+      <button type="button" data-cmd="folder-tab"></button>
+      <button type="button" data-cmd="copy"></button>
+      <button type="button" data-cmd="clear"></button>
+      <div class="sep"></div>
+      <button type="button" class="menu-slim" data-flyout="theme" aria-haspopup="menu">
+        <span data-label></span>
+        <span class="menu-value" data-value></span>
+        <i class="sub-arrow" aria-hidden="true"></i>
+      </button>
+      <button type="button" class="menu-slim" data-flyout="font" aria-haspopup="menu">
+        <span data-label></span>
+        <span class="menu-value" data-value></span>
+        <i class="sub-arrow" aria-hidden="true"></i>
+      </button>
+      <button type="button" class="menu-slim" data-flyout="lang" aria-haspopup="menu">
+        <span data-label></span>
+        <span class="menu-value" data-value></span>
+        <i class="sub-arrow" aria-hidden="true"></i>
+      </button>
+    </div>
+    <div id="menu-flyout" class="app-menu flyout" hidden></div>
+    <div id="read-menu" class="tab-menu" hidden>
+      <button type="button" id="menu-list">Show list</button>
+      <div class="menu-pair">
+        <button type="button" id="menu-prev">Previous</button>
+        <button type="button" id="menu-next">Next</button>
+      </div>
+    </div>
     <div id="app">
       <aside id="rail">
         <button type="button" id="rail-grip" class="move-pill" aria-label="List pane"></button>
@@ -47,6 +106,7 @@
           <div id="head-normal" class="head-row">
             <h1 id="rail-title">List</h1>
             <div class="head-actions">
+              <button type="button" id="close-beside-list" class="text-btn" hidden>Close beside</button>
               <button type="button" id="copy-docs" class="text-btn" title="Copy the documents in the list to the clipboard">Copy</button>
               <button type="button" id="clear" class="text-btn">Clear</button>
             </div>
@@ -72,7 +132,7 @@
             </button>
             <ul id="font-menu" class="font-menu" role="listbox" hidden></ul>
           </div>
-          <button type="button" id="theme" class="theme-btn" title="Color theme" aria-label="Color theme, light" aria-pressed="false">
+          <button type="button" id="theme" class="theme-btn" title="Theme" aria-label="Theme" aria-haspopup="menu">
             <svg class="icon-moon" viewBox="0 0 16 16" aria-hidden="true">
               <path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M9.1 2.1a5.15 5.15 0 1 0 4.8 7.5A4.35 4.35 0 0 1 9.1 2.1z"/>
             </svg>
@@ -108,20 +168,22 @@
         aria-valuenow="280"
       ></div>
       <div id="stage-wrap">
-        <div id="pager" class="pager">
-          <div class="pager-bar">
-            <button type="button" id="pager-prev" disabled>‹ Prev</button>
-            <button type="button" id="pager-next" disabled>Next ›</button>
-          </div>
+        <div id="doc-scroll" aria-hidden="true">
+          <div id="doc-scroll-thumb"></div>
         </div>
         <main id="stage">
-          <article id="sheet">
+          <article id="sheet" class="sheet">
             <div class="grip-bar">
-              <button type="button" id="sheet-grip" class="move-pill" aria-label="Page position"></button>
+              <div class="move-pill column-pill" tabindex="0" role="button" aria-label="Page position">
+                <span class="pill-title" hidden></span>
+                <button type="button" class="pill-x" hidden>×</button>
+              </div>
             </div>
-            <div id="resize-w" class="resize w" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="520"></div>
-            <div id="resize-e" class="resize e" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="520"></div>
-            <div id="content" class="markdown-body"></div>
+            <div class="pane-edge w" role="separator" tabindex="0" aria-orientation="vertical"></div>
+            <div class="pane-edge e" role="separator" tabindex="0" aria-orientation="vertical"></div>
+            <div class="pane-scroll">
+              <div id="content" class="markdown-body"></div>
+            </div>
           </article>
         </main>
       </div>

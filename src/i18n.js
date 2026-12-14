@@ -1,10 +1,25 @@
+import { EXTRA_LANGS } from './i18n-extra.js'
+
 const KEY = 'mdreader.lang'
+
+export const LANGS = [
+  { id: 'en', name: 'English', short: 'EN' },
+  { id: 'ko', name: '한국어', short: 'KO' },
+  { id: 'ja', name: '日本語', short: 'JA' },
+  { id: 'zh-CN', name: '简体中文', short: '简' },
+  { id: 'zh-TW', name: '繁體中文', short: '繁' },
+  { id: 'es', name: 'Español', short: 'ES' },
+  { id: 'fr', name: 'Français', short: 'FR' },
+  { id: 'de', name: 'Deutsch', short: 'DE' },
+  { id: 'pt-BR', name: 'Português', short: 'PT' },
+  { id: 'ru', name: 'Русский', short: 'RU' },
+]
 
 const STR = {
   en: {
     langLabel: 'Language, English',
     langTitle: 'Language',
-    themeTitle: 'Color theme',
+    themeTitle: 'Theme',
     themeLight: 'Color theme, light',
     themeDark: 'Color theme, dark',
     railTitle: 'List',
@@ -23,6 +38,10 @@ const STR = {
     permBtn: 'Allow access',
     prev: '‹ Prev',
     next: 'Next ›',
+    prevName: 'Previous',
+    nextName: 'Next',
+    listOpen: 'Show list',
+    listClose: 'Hide list',
     undo: 'Undo',
     cleared: 'Cleared the list.',
     starSession: 'This file stays in Favorites only for this session.',
@@ -77,6 +96,8 @@ const STR = {
     noteSoft: 'Soft text',
     noteLong: 'Long reading',
     noteClear: 'Clear gothic',
+    noteSegoe: 'Interface',
+    noteMono: 'Monospace',
     noPath: 'The file path is missing.',
     noRoot: 'The folder is no longer available.',
     noFile: 'The file could not be opened.',
@@ -97,11 +118,24 @@ const STR = {
     reconnectBtn: 'Connect folder',
     mismatch: 'That is a different folder. The list was kept.',
     linkFail: 'The folder could not be read. The list was kept.',
+    railToggle: 'Show or hide the list',
+    openBeside: 'Open beside',
+    openFolderBeside: 'Open folder beside',
+    closeBeside: 'Close beside',
+    closeBesideHint: 'Close every document open side by side',
+    paneClose: 'Close this column',
+    docScroll: 'Scroll documents sideways',
+    tabMenu: 'Menu',
+    lightName: 'Light',
+    sepiaName: 'Sepia',
+    grayName: 'Gray',
+    dimName: 'Dimmed',
+    darkName: 'Dark',
   },
   ko: {
     langLabel: '언어, 한국어',
     langTitle: '언어',
-    themeTitle: '색',
+    themeTitle: '테마',
     themeLight: '색, 밝은 화면',
     themeDark: '색, 어두운 화면',
     railTitle: '목록',
@@ -120,6 +154,10 @@ const STR = {
     permBtn: '접근 허용',
     prev: '‹ 이전',
     next: '다음 ›',
+    prevName: '이전',
+    nextName: '다음',
+    listOpen: '목록 열기',
+    listClose: '목록 닫기',
     undo: '되돌리기',
     cleared: '목록을 비웠습니다.',
     starSession: '이 파일은 이번 실행에서만 즐겨찾기에 남습니다.',
@@ -174,6 +212,8 @@ const STR = {
     noteSoft: '부드러운 본문',
     noteLong: '긴 글 바탕',
     noteClear: '또렷한 고딕',
+    noteSegoe: '화면 글꼴',
+    noteMono: '고정폭',
     noPath: '파일 경로가 없습니다.',
     noRoot: '폴더 접근을 찾을 수 없습니다.',
     noFile: '파일을 열 수 없습니다.',
@@ -194,8 +234,23 @@ const STR = {
     reconnectBtn: '폴더 연결',
     mismatch: '다른 폴더입니다. 목록은 그대로 두었습니다.',
     linkFail: '폴더를 읽지 못했습니다. 목록은 그대로 두었습니다.',
+    railToggle: '목록 열기 또는 닫기',
+    openBeside: '나란히 열기',
+    openFolderBeside: '폴더 나란히 열기',
+    closeBeside: '나란히 닫기',
+    closeBesideHint: '나란히 연 문서를 모두 닫습니다',
+    paneClose: '이 칸 닫기',
+    docScroll: '문서를 가로로 스크롤',
+    tabMenu: '메뉴',
+    lightName: '밝게',
+    sepiaName: '세피아',
+    grayName: '회색',
+    dimName: '옅은 어둠',
+    darkName: '어둡게',
   },
 }
+
+Object.assign(STR, EXTRA_LANGS)
 
 let lang = 'en'
 
@@ -203,14 +258,18 @@ export function getLang() {
   return lang
 }
 
+function knownLang(id) {
+  return STR[id] ? id : 'en'
+}
+
 export function loadLang() {
-  lang = localStorage.getItem(KEY) === 'ko' ? 'ko' : 'en'
+  lang = knownLang(localStorage.getItem(KEY))
   document.documentElement.lang = lang
   return lang
 }
 
 export function setLang(next) {
-  lang = next === 'ko' ? 'ko' : 'en'
+  lang = knownLang(next)
   localStorage.setItem(KEY, lang)
   document.documentElement.lang = lang
 }

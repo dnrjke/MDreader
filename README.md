@@ -37,13 +37,14 @@ To build the downloadable app, run `powershell -NoProfile -ExecutionPolicy Bypas
 
 ## Use
 
-- **File open**, **folder open**, and drag-and-drop append Markdown files (`.md`, `.markdown`) to the list. The same file may appear more than once.
+- **File open**, **folder open**, and drag-and-drop append Markdown files (`.md`, `.markdown`) to the list. The same file may appear more than once. A folder becomes a drawer in the list: its name is the folder, and the files sit inside. Click the folder row to collapse it.
 - Each tab is its own playlist. The list you already had opens as the first tab. Ctrl+T opens a tab, Ctrl+W closes it, and Ctrl+Tab cycles. Favorites are shared. A folder can be added to the current tab or opened in a new one.
+- Previous, Next, and the list button sit in the title bar, with a gap before the window buttons. The chevron next to the new-tab button opens the same list actions without opening the list: open files, open a folder, copy, clear, theme, font, and language. Theme, font, and language open to the side. Themes are Light, Sepia, Gray, Dimmed, and Dark. Right-click the page for show or hide the list, then Previous and Next on one row. The column title appears when the pointer is near the top of a column. Ctrl+click a row, or right-click it and choose Open beside, to read another document next to the current one. Right-click a folder and choose Open folder beside to read that folder's files as columns. Close beside, in the list and on the title bar just left of the list button, closes every column and leaves the empty page. The files stay in the list. Drag either edge of a column to change its width. Previous and Next follow the active column. One document uses the same column layout as several, with only one column showing.
 - Drag a row to reorder it. Star a file to keep it in Favorites. Clearing the list does not remove favorites.
 - Drag the pill on the column to move it. Drag either edge to change its width. Double-click the pill, or press Home, to center the column and restore the default width. The list can sit on the left or the right. Layout and the reading font are remembered.
 - Choose a reading font from the list: Pretendard, Gowun Dodum, Gowun Batang, or IBM Plex Sans KR.
-- The interface is English by default. **EN** on the font row switches it to Korean, and the choice is remembered.
-- Previous and next sit at the top-right of the page. Alt+Up and Alt+Down do the same.
+- The interface is English by default. The language control on the font row, and Language in the chevron menu, offer English, Korean, Japanese, Simplified Chinese, Traditional Chinese, Spanish, French, German, Portuguese, and Russian. The choice is remembered.
+- Alt+Up and Alt+Down move to the previous or next document.
 - **Copy**, next to Clear, puts every document in the list on the clipboard, with the file name above each one.
 - While the window is visible, an open file is reread after it changes on disk, and your scroll position stays. A folder you opened is checked the same way: new Markdown files are appended, and files that disappear are removed. A row you removed yourself stays removed.
 

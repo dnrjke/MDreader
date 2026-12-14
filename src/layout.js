@@ -2,7 +2,7 @@ import { t } from './i18n.js'
 
 export const REFERENCE_WIDTH = 980
 export const DEFAULT_RAIL_WIDTH = 280
-const MIN_COLUMN = 520
+const MIN_COLUMN = 260
 const MIN_RAIL = 220
 const MAX_RAIL = 520
 const LAYOUT_KEY = 'mdreader.layout'
@@ -20,6 +20,7 @@ function defaultLayout() {
     railWidth: DEFAULT_RAIL_WIDTH,
     columnWidth: REFERENCE_WIDTH,
     columnAnchor: 0.5,
+    railOpen: true,
   }
 }
 
@@ -32,6 +33,7 @@ export function loadLayout() {
       railWidth: clamp(Number(raw.railWidth) || DEFAULT_RAIL_WIDTH, MIN_RAIL, MAX_RAIL),
       columnWidth: clamp(Number(raw.columnWidth) || REFERENCE_WIDTH, MIN_COLUMN, 4000),
       columnAnchor: clamp(Number(raw.columnAnchor), 0, 1),
+      railOpen: raw.railOpen !== false,
     }
   } catch {
     return defaultLayout()
@@ -44,6 +46,7 @@ export function saveLayout(layout) {
     railWidth: Math.round(layout.railWidth),
     columnWidth: Math.round(layout.columnWidth),
     columnAnchor: Math.round(layout.columnAnchor * 1000) / 1000,
+    railOpen: layout.railOpen !== false,
   }))
 }
 
@@ -78,21 +81,22 @@ export function mountLayout(els, initial) {
 
   function apply() {
     document.documentElement.dataset.rail = layout.railSide
+    document.documentElement.dataset.railOpen = layout.railOpen ? 'true' : 'false'
     document.documentElement.style.setProperty('--rail-width', `${layout.railWidth}px`)
     els.rail.style.width = `${Math.round(layout.railWidth)}px`
-    const { width, left, stageW } = metrics()
-    let widthPx = Math.round(width)
-    let leftPx = Math.round(left)
-    if (leftPx + widthPx > stageW) leftPx = Math.max(0, stageW - widthPx)
-    els.sheet.style.width = `${widthPx}px`
-    els.sheet.style.marginLeft = `${leftPx}px`
     els.railResizer.setAttribute('aria-valuenow', String(Math.round(layout.railWidth)))
     els.railResizer.setAttribute('aria-valuemax', String(railMax()))
-    const shown = String(Math.round(widthPx))
-    for (const handle of [els.resizeW, els.resizeE]) {
-      handle.setAttribute('aria-valuenow', shown)
-      handle.setAttribute('aria-valuemax', String(Math.round(stageW)))
-    }
+  }
+
+  function columnBox() {
+    const { width, left, stageW } = metrics()
+    return { width, x: left, stageW }
+  }
+
+  function toggleRail() {
+    layout.railOpen = !layout.railOpen
+    apply()
+    commit()
   }
 
   function commit() {
@@ -174,6 +178,7 @@ export function mountLayout(els, initial) {
   function bindDrag(target, handlers) {
       target.addEventListener('pointerdown', (event) => {
       if (event.button !== 0) return
+      if (handlers.allow && !handlers.allow(event)) return
       event.preventDefault()
       target.focus({ preventScroll: true })
       try { target.setPointerCapture(event.pointerId) } catch { /* 캡처할 포인터가 없을 수 있습니다. */ }
@@ -230,105 +235,49 @@ export function mountLayout(els, initial) {
     return false
   }
 
-  function setAnchorFromLeft(left, free) {
-    layout.columnAnchor = free === 0 ? 0.5 : clamp(left, 0, free) / free
-  }
-
   function resetColumn() {
     layout.columnAnchor = 0.5
     layout.columnWidth = REFERENCE_WIDTH
-    apply()
     commit()
   }
 
-  bindDrag(els.sheetGrip, {
-    start: (event) => {
-      const current = metrics()
-      return { ...current, originX: event.clientX }
-    },
-    move: (event, start) => {
-      const free = Math.max(0, start.stageW - start.width)
-      const raw = clamp(start.left + (event.clientX - start.originX), 0, free)
-      const snapped = snapMove(raw, free)
-      setAnchorFromLeft(snapped.left, free)
-      apply()
-      placeGuides(snapped.guide)
-      showFloater(event.clientX, event.clientY, moveName(snapped.guide))
-    },
-    end: () => {
-      moveLock = null
-      hideChrome()
-      commit()
-    },
-    double: () => resetColumn(),
-    key: (event) => nudge(event, (amount) => {
-      const { free, left } = metrics()
-      if (free <= 0) return
-      setAnchorFromLeft(left + amount, free)
-      apply()
-      commit()
-    }, () => resetColumn()),
-  })
-
-  function bindWidth(handle, edge) {
-    bindDrag(handle, {
-      start: (event) => {
-        const current = metrics()
-        return { ...current, originX: event.clientX }
-      },
-      move: (event, start) => {
-        const delta = event.clientX - start.originX
-        const raw = edge === 'e' ? start.width + delta : start.width - delta
-        const minW = Math.min(MIN_COLUMN, start.stageW)
-        const snapped = snapWidth(raw, start.stageW, minW)
-        if (edge === 'e') {
-          const maxWidth = Math.max(minW, start.stageW - start.left)
-          const width = clamp(snapped.value, minW, maxWidth)
-          layout.columnWidth = width
-          const free = start.stageW - width
-          setAnchorFromLeft(Math.min(start.left, free), free)
-        } else {
-          const startRight = start.left + start.width
-          const maxWidth = Math.max(minW, startRight)
-          const width = clamp(snapped.value, minW, Math.min(start.stageW, maxWidth))
-          layout.columnWidth = width
-          const left = Math.max(0, startRight - width)
-          setAnchorFromLeft(left, start.stageW - width)
-        }
-        apply()
-        const label = Math.round(layout.columnWidth) === Math.round(snapped.value)
-          ? snapped.label
-          : `${Math.round(layout.columnWidth)}`
-        showFloater(event.clientX, event.clientY, label)
-      },
-      end: () => {
-        widthLock = null
-        hideChrome()
-        commit()
-      },
-      double: () => {
-        layout.columnWidth = REFERENCE_WIDTH
-        apply()
-        commit()
-      },
-      key: (event) => nudge(event, (amount) => {
-        const { stageW, minW, left } = metrics()
-        const width = clamp(layout.columnWidth + amount, minW, stageW)
-        layout.columnWidth = width
-        const free = stageW - width
-        setAnchorFromLeft(Math.min(left, free), free)
-        apply()
-        commit()
-      }, () => {
-        layout.columnWidth = REFERENCE_WIDTH
-        apply()
-        commit()
-      }),
-    })
+  function snapPosition(left, width, stageW) {
+    const free = Math.max(0, stageW - width)
+    const snapped = snapMove(clamp(left, 0, free), free)
+    const anchor = free === 0 ? 0.5 : snapped.left / free
+    return { anchor, guide: snapped.guide, label: moveName(snapped.guide) }
   }
 
-  bindWidth(els.resizeE, 'e')
-  bindWidth(els.resizeW, 'w')
+  function snapEdge(edge, start, clientX, stageW) {
+    const delta = clientX - start.originX
+    const raw = edge === 'e' ? start.width + delta : start.width - delta
+    const minW = Math.min(MIN_COLUMN, stageW || MIN_COLUMN)
+    const snapped = snapWidth(raw, stageW || minW, minW)
+    let width
+    let x
+    if (edge === 'e') {
+      const maxWidth = Math.max(minW, (stageW || minW) - start.left)
+      width = clamp(snapped.value, minW, maxWidth)
+      x = Math.min(start.left, Math.max(0, (stageW || width) - width))
+    } else {
+      const startRight = start.left + start.width
+      const maxWidth = Math.max(minW, startRight)
+      width = clamp(snapped.value, minW, Math.min(stageW || startRight, maxWidth))
+      x = Math.max(0, startRight - width)
+    }
+    const free = Math.max(0, (stageW || width) - width)
+    const anchor = free === 0 ? 0.5 : x / free
+    const label = Math.round(width) === Math.round(snapped.value)
+      ? snapped.label
+      : `${Math.round(width)}`
+    return { width, anchor, label }
+  }
+
+  function endGesture() {
+    widthLock = null
+    moveLock = null
+    hideChrome()
+  }
 
   bindDrag(els.railResizer, {
     start: (event) => ({ originX: event.clientX, width: layout.railWidth }),
@@ -394,16 +343,9 @@ export function mountLayout(els, initial) {
   })
 
   function applyLayoutText() {
-    els.sheetGrip.title = t('sheetGripTitle')
-    els.resizeE.title = t('resizeTitle', { n: REFERENCE_WIDTH })
-    els.resizeW.title = els.resizeE.title
     els.railGrip.title = t('railGripTitle')
     els.railResizer.title = t('railResizerTitle')
-    els.sheetGrip.setAttribute('aria-label', t('sheetGripAria'))
     els.railGrip.setAttribute('aria-label', t('railGripAria'))
-    const widthLabel = t('widthAria', { n: REFERENCE_WIDTH })
-    els.resizeE.setAttribute('aria-label', widthLabel)
-    els.resizeW.setAttribute('aria-label', widthLabel)
     els.railResizer.setAttribute('aria-label', t('railWidthAria'))
   }
 
@@ -413,5 +355,19 @@ export function mountLayout(els, initial) {
   document.documentElement.dataset.ready = '1'
   window.addEventListener('resize', apply)
 
-  return { apply, layout, applyLayoutText }
+  return {
+    apply,
+    layout,
+    applyLayoutText,
+    toggleRail,
+    commit,
+    columnBox,
+    snapPosition,
+    snapEdge,
+    endGesture,
+    resetColumn,
+    showFloater,
+    hideChrome,
+    placeGuides,
+  }
 }

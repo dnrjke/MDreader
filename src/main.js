@@ -6,7 +6,6 @@ import { createStore } from './store.js'
 import {
   collectMarkdown,
   isMarkdown,
-  itemsFromDataTransfer,
   fileHandleOf,
   readEntryFile,
   sameFile,
@@ -15,7 +14,8 @@ import {
 import { createReader, setReaderFont, setReaderTheme } from './reader.js'
 import { loadLayout, mountLayout } from './layout.js'
 import { FONT_PRESETS, fontSample, presetById } from './fonts.js'
-import { getLang, loadLang, setLang, t } from './i18n.js'
+import { getLang, LANGS, loadLang, setLang, t } from './i18n.js'
+import { listRuns } from './list-groups.js'
 
 const $ = (id) => document.getElementById(id)
 
@@ -26,9 +26,6 @@ const els = {
   railResizer: $('rail-resizer'),
   stage: $('stage'),
   sheet: $('sheet'),
-  sheetGrip: $('sheet-grip'),
-  resizeW: $('resize-w'),
-  resizeE: $('resize-e'),
   content: $('content'),
   list: $('list'),
   listEmpty: $('list-empty'),
@@ -62,10 +59,34 @@ const els = {
   permText: $('perm-text'),
 }
 
+if (window.chrome?.webview) document.documentElement.dataset.host = 'webview'
+
 loadLang()
 const layoutApi = mountLayout(els, loadLayout())
 
 const store = createStore()
+const SPLIT_MIN = 260
+const STICK = 12
+
+function panesFrom(raw, currentId) {
+  const panes = []
+  if (Array.isArray(raw.panes)) {
+    for (const pane of raw.panes) {
+      if (!pane || typeof pane !== 'object') continue
+      const width = Number(pane.width)
+      panes.push({
+        id: typeof pane.id === 'string' ? pane.id : crypto.randomUUID(),
+        entryId: typeof pane.entryId === 'string' ? pane.entryId : null,
+        width: width >= SPLIT_MIN ? width : 0,
+        x: Number.isFinite(pane.x) ? Number(pane.x) : null,
+      })
+    }
+  }
+  if (!panes.length) panes.push({ id: crypto.randomUUID(), entryId: currentId, width: 0, x: null })
+  let activePaneId = typeof raw.activePaneId === 'string' ? raw.activePaneId : panes[0].id
+  if (!panes.some((pane) => pane.id === activePaneId)) activePaneId = panes[0].id
+  return { panes, activePaneId }
+}
 
 function blankTab(raw = {}) {
   const seen = {}
@@ -74,13 +95,18 @@ function blankTab(raw = {}) {
       if (Array.isArray(paths)) seen[id] = paths.filter((path) => typeof path === 'string')
     }
   }
+  const currentId = typeof raw.currentId === 'string' ? raw.currentId : null
+  const { panes, activePaneId } = panesFrom(raw, currentId)
+  const activeEntry = panes.find((pane) => pane.id === activePaneId)?.entryId ?? currentId
   return {
     id: typeof raw.id === 'string' ? raw.id : crypto.randomUUID(),
     name: typeof raw.name === 'string' ? raw.name : '',
     nameLocked: Boolean(raw.nameLocked),
     playlist: Array.isArray(raw.playlist) ? raw.playlist.filter((id) => typeof id === 'string') : [],
-    selectedId: typeof raw.selectedId === 'string' ? raw.selectedId : (typeof raw.currentId === 'string' ? raw.currentId : null),
-    currentId: typeof raw.currentId === 'string' ? raw.currentId : null,
+    selectedId: typeof raw.selectedId === 'string' ? raw.selectedId : activeEntry,
+    currentId: activeEntry,
+    panes,
+    activePaneId,
     mode: raw.mode === 'favorites' ? 'favorites' : 'playlist',
     scroll: raw.scroll && typeof raw.scroll === 'object' ? { ...raw.scroll } : {},
     favoriteScroll: raw.favoriteScroll && typeof raw.favoriteScroll === 'object' ? { ...raw.favoriteScroll } : {},
@@ -101,6 +127,8 @@ const state = {
   set currentId(value) {
     active.currentId = value
     if (active.mode !== 'favorites') active.selectedId = value
+    const pane = active.panes?.find((item) => item.id === active.activePaneId)
+    if (pane) pane.entryId = value
   },
   get mode() { return active.mode },
   set mode(value) { active.mode = value === 'favorites' ? 'favorites' : 'playlist' },
@@ -114,6 +142,9 @@ const state = {
 }
 
 const fresh = new Set()
+const paneViews = new Map()
+const paneEpoch = new Map()
+const userScrolledPanes = new Set()
 let openToken = 0
 let listToken = 0
 let undo = null
@@ -122,15 +153,404 @@ let confirmTimer = 0
 let saveChain = Promise.resolve()
 let pendingHandles = []
 
-const reader = createReader(els.content, {
-  roots: state.roots,
-  onMarkdownLink: (path) => openRelative(path),
-})
+function activePane() {
+  return active.panes.find((pane) => pane.id === active.activePaneId) || active.panes[0]
+}
+
+function activeView() {
+  return paneViews.get(active.activePaneId) || paneViews.values().next().value
+}
+
+function makePill() {
+  const pill = document.createElement('div')
+  pill.className = 'move-pill column-pill'
+  pill.tabIndex = 0
+  const title = document.createElement('span')
+  title.className = 'pill-title'
+  title.hidden = true
+  const close = document.createElement('button')
+  close.type = 'button'
+  close.className = 'pill-x'
+  close.hidden = true
+  close.textContent = '×'
+  pill.append(title, close)
+  return pill
+}
+
+function createSheet() {
+  const sheet = document.createElement('article')
+  sheet.className = 'sheet'
+  const grip = document.createElement('div')
+  grip.className = 'grip-bar'
+  grip.append(makePill())
+  const west = document.createElement('div')
+  west.className = 'pane-edge w'
+  const east = document.createElement('div')
+  east.className = 'pane-edge e'
+  const scroller = document.createElement('div')
+  scroller.className = 'pane-scroll'
+  const content = document.createElement('div')
+  content.className = 'markdown-body'
+  scroller.append(content)
+  sheet.append(grip, west, east, scroller)
+  mountOverlayScroll(scroller, sheet, 'y')
+  return sheet
+}
+
+function mountOverlayScroll(scroller, frame, axis) {
+  if (!scroller || !frame) return
+  const mark = axis === 'x' ? 'overlayX' : 'overlayY'
+  if (scroller.dataset[mark]) return
+  scroller.dataset[mark] = '1'
+  const thumb = document.createElement('div')
+  thumb.className = axis === 'x' ? 'overlay-thumb x' : 'overlay-thumb'
+  thumb.setAttribute('aria-hidden', 'true')
+  frame.append(thumb)
+  let timer = 0
+  const place = (reveal) => {
+    const frameRect = frame.getBoundingClientRect()
+    const box = scroller.getBoundingClientRect()
+    const span = axis === 'x' ? scroller.clientWidth : scroller.clientHeight
+    const full = axis === 'x' ? scroller.scrollWidth : scroller.scrollHeight
+    const overflow = full - span
+    if (overflow <= 1 || span <= 0) {
+      thumb.classList.remove('is-on')
+      return
+    }
+    const thumbSpan = Math.max(32, span * (span / full))
+    const travel = Math.max(0, span - thumbSpan)
+    const progress = (axis === 'x' ? scroller.scrollLeft : scroller.scrollTop) / overflow
+    if (axis === 'x') {
+      const left = (box.left - frameRect.left) + progress * travel
+      thumb.style.width = `${thumbSpan}px`
+      thumb.style.left = `${left}px`
+      thumb.style.bottom = `${Math.max(3, frameRect.bottom - box.bottom + 3)}px`
+    } else {
+      const top = (box.top - frameRect.top) + progress * travel
+      thumb.style.height = `${thumbSpan}px`
+      thumb.style.top = `${top}px`
+      thumb.style.right = `${Math.max(3, frameRect.right - box.right + 3)}px`
+    }
+    if (!reveal) return
+    thumb.classList.add('is-on')
+    clearTimeout(timer)
+    timer = setTimeout(() => thumb.classList.remove('is-on'), 720)
+  }
+  scroller.addEventListener('scroll', () => place(true), { passive: true })
+  const observer = new ResizeObserver(() => place(false))
+  observer.observe(scroller)
+  if (scroller.firstElementChild) observer.observe(scroller.firstElementChild)
+}
+
+function bindView(sheet, paneId) {
+  const current = paneViews.get(paneId)
+  const content = sheet.querySelector('.markdown-body')
+  if (current && current.content === content) {
+    current.sheet = sheet
+    current.scroller = sheet.querySelector('.pane-scroll')
+    return current
+  }
+  const reader = createReader(content, {
+    roots: state.roots,
+    onMarkdownLink: (path) => openRelative(path, paneId),
+  })
+  const view = { reader, content, scroller: sheet.querySelector('.pane-scroll'), sheet }
+  paneViews.set(paneId, view)
+  return view
+}
+
+function readingWidth() {
+  const saved = Number(layoutApi.layout.columnWidth)
+  return saved >= SPLIT_MIN ? saved : 980
+}
+
+function stageWidth() {
+  return Math.max(0, els.stage.clientWidth)
+}
+
+function placeSingle(pane) {
+  const box = layoutApi.columnBox()
+  pane.width = box.width
+  pane.x = box.x
+}
+
+function adoptSingle(pane) {
+  const stageW = stageWidth()
+  const width = pane.width >= SPLIT_MIN ? pane.width : readingWidth()
+  const free = Math.max(0, stageW - width)
+  const x = typeof pane.x === 'number' ? pane.x : free * layoutApi.layout.columnAnchor
+  const fills = stageW > 0 && width >= stageW - 1
+  if (!fills) layoutApi.layout.columnWidth = width
+  layoutApi.layout.columnAnchor = free === 0 ? layoutApi.layout.columnAnchor : Math.min(1, Math.max(0, x / free))
+  layoutApi.commit()
+}
+
+function seatPanes() {
+  const base = readingWidth()
+  for (const pane of active.panes) {
+    if (!(pane.width > 0)) pane.width = base
+  }
+  if (active.panes.length < 2) return
+  let cursor = active.panes.reduce((max, pane) => (
+    typeof pane.x === 'number' ? Math.max(max, pane.x + pane.width) : max
+  ), 0)
+  for (const pane of active.panes) {
+    if (typeof pane.x === 'number') continue
+    pane.x = cursor
+    cursor += pane.width
+  }
+}
+
+function joinedPairs() {
+  const list = [...active.panes].filter((pane) => typeof pane.x === 'number').sort((a, b) => a.x - b.x)
+  const pairs = []
+  for (let i = 0; i < list.length - 1; i += 1) {
+    if (Math.abs(list[i].x + list[i].width - list[i + 1].x) <= 1) pairs.push([list[i], list[i + 1]])
+  }
+  return pairs
+}
+
+function stickPane(pane) {
+  for (const other of active.panes) {
+    if (other.id === pane.id || typeof other.x !== 'number') continue
+    if (Math.abs(pane.x - (other.x + other.width)) <= STICK) pane.x = other.x + other.width
+    if (Math.abs(pane.x + pane.width - other.x) <= STICK) pane.x = other.x - pane.width
+  }
+}
+
+function layoutFrames() {
+  if (active.panes.length === 1) placeSingle(active.panes[0])
+  let right = 0
+  const joins = joinedPairs()
+  const hidden = new Set()
+  for (const [left, next] of joins) {
+    hidden.add(`${left.id}:e`)
+    hidden.add(`${next.id}:w`)
+  }
+  for (const pane of active.panes) {
+    const sheet = els.stage.querySelector(`.sheet[data-pane="${pane.id}"]`)
+    if (!sheet) continue
+    sheet.style.position = 'absolute'
+    sheet.style.left = `${Math.round(pane.x)}px`
+    sheet.style.top = '0'
+    sheet.style.height = '100%'
+    sheet.style.width = `${Math.round(pane.width)}px`
+    sheet.style.marginLeft = '0'
+    sheet.style.flex = 'none'
+    right = Math.max(right, pane.x + pane.width)
+    const west = sheet.querySelector('.pane-edge.w')
+    const east = sheet.querySelector('.pane-edge.e')
+    if (west) west.hidden = hidden.has(`${pane.id}:w`)
+    if (east) east.hidden = hidden.has(`${pane.id}:e`)
+  }
+  let span = els.stage.querySelector('.pane-span')
+  if (!span) {
+    span = document.createElement('div')
+    span.className = 'pane-span'
+    els.stage.prepend(span)
+  }
+  span.style.width = `${Math.round(Math.max(right, els.stage.clientWidth))}px`
+  els.stage.querySelectorAll('.pane-join').forEach((node) => node.remove())
+  for (const [left, next] of joins) {
+    const bar = document.createElement('div')
+    bar.className = 'pane-join'
+    bar.dataset.left = left.id
+    bar.dataset.right = next.id
+    bar.style.left = `${Math.round(left.x + left.width - 6)}px`
+    els.stage.append(bar)
+  }
+  placeDocScroll()
+}
+
+let docScrollTimer = 0
+
+function placeDocScroll(reveal) {
+  const bar = $('doc-scroll')
+  const thumb = $('doc-scroll-thumb')
+  const stage = els.stage
+  if (!bar || !thumb || !stage) return
+  const span = stage.clientWidth
+  const full = stage.scrollWidth
+  const overflow = full - span
+  if (overflow <= 1 || span <= 0) {
+    bar.classList.remove('is-on')
+    return
+  }
+  const track = bar.clientWidth || Math.max(0, span - 16)
+  const thumbSpan = Math.max(32, Math.min(track, track * (span / full)))
+  const travel = Math.max(0, track - thumbSpan)
+  const progress = Math.min(1, Math.max(0, stage.scrollLeft / overflow))
+  thumb.style.width = `${thumbSpan}px`
+  thumb.style.transform = `translateX(${progress * travel}px)`
+  if (reveal !== true) return
+  bar.classList.add('is-on')
+  clearTimeout(docScrollTimer)
+  docScrollTimer = setTimeout(() => bar.classList.remove('is-on'), 720)
+}
+
+function titleScrollBottom(clientX) {
+  const sheets = [...els.stage.querySelectorAll('.sheet')]
+  const sheet = sheets.find((item) => {
+    const box = item.getBoundingClientRect()
+    return clientX >= box.left && clientX <= box.right
+  })
+  const scope = sheet || els.stage
+  const pills = [...scope.querySelectorAll('.column-pill')]
+  const pillBottom = pills.length
+    ? Math.max(...pills.map((pill) => pill.getBoundingClientRect().bottom))
+    : scope.getBoundingClientRect().top
+  const heading = scope.querySelector('.markdown-body h1, .markdown-body h2')
+  if (!heading) return pillBottom
+  const scroller = heading.closest('.pane-scroll')
+  if (scroller) {
+    const fromStart = heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
+    if (fromStart > 360) return pillBottom
+  }
+  return Math.max(pillBottom, heading.getBoundingClientRect().bottom)
+}
+
+function bindDocScroll() {
+  const bar = $('doc-scroll')
+  const stage = els.stage
+  const wrap = $('stage-wrap')
+  if (!bar || !stage || !wrap || bar.dataset.bound) return
+  bar.dataset.bound = '1'
+  wrap.addEventListener('wheel', (event) => {
+    if (event.ctrlKey) return
+    const overflow = stage.scrollWidth - stage.clientWidth
+    if (overflow <= 1) return
+    const box = stage.getBoundingClientRect()
+    if (event.clientX < box.left || event.clientX > box.right) return
+    if (event.clientY < box.top || event.clientY >= titleScrollBottom(event.clientX)) return
+    event.preventDefault()
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientWidth : 1
+    const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+    stage.scrollLeft = Math.max(0, Math.min(overflow, stage.scrollLeft + raw * unit))
+  }, { passive: false })
+  stage.addEventListener('scroll', () => placeDocScroll(true), { passive: true })
+  new ResizeObserver(() => placeDocScroll(false)).observe(stage)
+}
+
+function paintSheet(sheet, pane) {
+  sheet.dataset.pane = pane.id
+  sheet.classList.toggle('is-active', pane.id === active.activePaneId)
+  const entry = pane.entryId && state.entries.get(pane.entryId)
+  const pill = sheet.querySelector('.column-pill')
+  const title = pill?.querySelector('.pill-title')
+  const close = pill?.querySelector('.pill-x')
+  if (title) {
+    title.textContent = entry ? labelOf(entry) : ''
+    title.hidden = !entry
+  }
+  if (pill) {
+    pill.classList.toggle('has-title', Boolean(entry))
+    pill.title = t('sheetGripTitle')
+    pill.setAttribute('aria-label', entry ? labelOf(entry) : t('sheetGripAria'))
+  }
+  if (close) {
+    close.hidden = active.panes.length < 2
+    close.setAttribute('aria-label', t('paneClose'))
+  }
+  if (!sheet.querySelector('.pane-edge')) {
+    const west = document.createElement('div')
+    west.className = 'pane-edge w'
+    const east = document.createElement('div')
+    east.className = 'pane-edge e'
+    sheet.append(west, east)
+  }
+}
+
+function syncPanes() {
+  seatPanes()
+  const have = new Map([...els.stage.querySelectorAll('.sheet')].map((sheet) => [sheet.dataset.pane || '', sheet]))
+  const used = new Set()
+  const sheets = []
+  for (const pane of active.panes) {
+    let sheet = have.get(pane.id)
+    if (!sheet) {
+      const blank = [...have.values()].find((item) => !used.has(item) && !item.dataset.pane)
+      if (blank) sheet = blank
+    }
+    if (!sheet) sheet = createSheet()
+    used.add(sheet)
+    sheets.push(sheet)
+  }
+  for (const sheet of have.values()) {
+    if (!used.has(sheet)) {
+      paneViews.delete(sheet.dataset.pane)
+      paneEpoch.delete(sheet.dataset.pane)
+      sheet.remove()
+    }
+  }
+  const frag = document.createDocumentFragment()
+  sheets.forEach((sheet, index) => {
+    const pane = active.panes[index]
+    paintSheet(sheet, pane)
+    bindView(sheet, pane.id)
+    frag.append(sheet)
+  })
+  els.stage.replaceChildren(frag)
+  for (const id of [...paneViews.keys()]) {
+    if (!active.panes.some((pane) => pane.id === id)) {
+      paneViews.delete(id)
+      continue
+    }
+    const view = paneViews.get(id)
+    const sheet = els.stage.querySelector(`.sheet[data-pane="${id}"]`)
+    if (!sheet) continue
+    view.sheet = sheet
+    view.scroller = sheet.querySelector('.pane-scroll')
+    view.content = sheet.querySelector('.markdown-body')
+  }
+  layoutFrames()
+  paintPager()
+  for (const sheet of els.stage.querySelectorAll('.sheet')) {
+    mountOverlayScroll(sheet.querySelector('.pane-scroll'), sheet, 'y')
+  }
+}
+
+function releasePanes(id) {
+  const stay = active.panes.filter((pane) => pane.entryId !== id)
+  if (stay.length === active.panes.length) return false
+  if (!stay.length) {
+    active.panes[0].entryId = null
+    active.panes = [active.panes[0]]
+    active.activePaneId = active.panes[0].id
+    active.currentId = null
+    return true
+  }
+  active.panes = stay
+  if (!stay.some((pane) => pane.id === active.activePaneId)) active.activePaneId = stay[0].id
+  const pane = stay.find((item) => item.id === active.activePaneId)
+  active.currentId = pane.entryId
+  if (stay.length === 1) adoptSingle(stay[0])
+  return true
+}
 
 const ICONS = {
   grip: '<svg viewBox="0 0 10 16" width="10" height="14" aria-hidden="true"><path fill="currentColor" d="M1 1h2v2H1zm6 0h2v2H7zM1 7h2v2H1zm6 0h2v2H7zM1 13h2v2H1zm6 0h2v2H7z"/></svg>',
   star: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 1.5l1.76 3.57 3.94.57-2.85 2.78.67 3.93L8 10.5l-3.52 1.85.67-3.93L2.3 5.64l3.94-.57L8 1.5z"/></svg>',
   close: '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M4 4l8 8M12 4l-8 8"/></svg>',
+  folder: '<svg viewBox="0 0 16 13" width="14" height="12" aria-hidden="true"><path fill="currentColor" d="M1.2 2.4c0-.5.4-.9.9-.9h3.1l1.2 1.3h7.4c.5 0 .9.4.9.9v6.8c0 .5-.4.9-.9.9H2.1c-.5 0-.9-.4-.9-.9V2.4z"/></svg>',
+  chevron: '<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2 3.5 5 6.5 8 3.5"/></svg>',
+}
+
+const DRAWER_KEY = 'mdreader.drawers'
+
+function drawerCollapsed() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DRAWER_KEY) || '[]')
+    return new Set(Array.isArray(saved) ? saved : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function setDrawerOpen(rootId, open) {
+  const closed = drawerCollapsed()
+  if (open) closed.delete(rootId)
+  else closed.add(rootId)
+  localStorage.setItem(DRAWER_KEY, JSON.stringify([...closed]))
 }
 
 function activeIds() {
@@ -141,15 +561,9 @@ function labelOf(entry) {
   return entry.name.replace(/\.(md|markdown)$/i, '')
 }
 
-function subOf(entry) {
-  const path = entry.relativePath || ''
-  if (!path.includes('/')) return ''
-  return path.split('/').slice(0, -1).join('/')
-}
-
 let saveGen = 0
 let saveError = null
-let restoring = false
+let restoring = 0
 let userScrolled = false
 
 function captureState() {
@@ -163,6 +577,8 @@ function captureState() {
       playlist: tab.playlist.slice(),
       selectedId: tab.selectedId,
       currentId: tab.currentId,
+      activePaneId: tab.activePaneId,
+      panes: tab.panes.map((pane) => ({ id: pane.id, entryId: pane.entryId, width: pane.width || 0, x: pane.x })),
       mode: tab.mode,
       scroll: { ...tab.scroll },
       favoriteScroll: { ...tab.favoriteScroll },
@@ -186,15 +602,21 @@ function saveLists() {
 }
 
 function rememberScroll() {
-  if (restoring || !state.currentId) return
-  state.scroll[state.currentId] = els.stage.scrollTop
+  if (restoring) return
+  for (const pane of active.panes || []) {
+    if (!pane.entryId) continue
+    const view = paneViews.get(pane.id)
+    if (!view) continue
+    const map = active.mode === 'favorites' ? active.favoriteScroll : active.scroll
+    map[pane.entryId] = view.scroller.scrollTop
+  }
 }
 
 function entryReferenced(id, exceptTabId) {
   if (state.favorites.includes(id)) return true
   return state.tabs.some((tab) => {
     if (tab.id === exceptTabId) return false
-    return tab.playlist.includes(id) || tab.currentId === id || tab.selectedId === id
+    return tab.playlist.includes(id) || tab.currentId === id || tab.selectedId === id || tab.panes?.some((pane) => pane.entryId === id)
   })
 }
 
@@ -298,8 +720,12 @@ async function clearPlaylist() {
   state.playlist = []
   active.selectedId = null
   if (wasViewingQueue) {
-    state.currentId = null
-    reader.clear()
+    active.panes = active.panes.filter((pane) => pane.entryId && !removedIds.includes(pane.entryId))
+    if (!active.panes.length) active.panes = [{ id: crypto.randomUUID(), entryId: null, width: 0, x: null }]
+    if (!active.panes.some((pane) => pane.id === active.activePaneId)) active.activePaneId = active.panes[0].id
+    state.currentId = activePane().entryId
+    syncPanes()
+    if (!state.currentId) activeView()?.reader.clear()
   }
   const dropped = []
   for (const id of removedIds) {
@@ -349,12 +775,21 @@ async function removeFromPlaylist(id) {
     await store.deleteEntries([id])
   }
   await gcRoots()
-  if (state.currentId === id) {
+  const opened = active.panes.some((pane) => pane.entryId === id)
+  if (opened && active.panes.length === 1) {
     const next = state.playlist[index] ?? state.playlist[index - 1] ?? null
     state.currentId = null
     await saveLists()
     if (next) await openEntry(next)
-    else reader.clear()
+    else {
+      syncPanes()
+      activeView()?.reader.clear()
+    }
+  } else if (opened) {
+    releasePanes(id)
+    syncPanes()
+    await saveLists()
+    renderList()
   } else {
     await saveLists()
   }
@@ -463,9 +898,6 @@ function renderRow(id, index, starred) {
   const title = document.createElement('span')
   title.className = 'title'
   title.textContent = labelOf(entry)
-  const sub = document.createElement('span')
-  sub.className = 'sub'
-  sub.textContent = subOf(entry)
   const actions = document.createElement('span')
   actions.className = 'row-actions'
   const star = iconButton('star', starred ? t('unstar') : t('star'), ICONS.star)
@@ -474,8 +906,35 @@ function renderRow(id, index, starred) {
   if (state.mode === 'playlist') {
     actions.append(iconButton('remove', t('remove'), ICONS.close, 'danger'))
   }
-  row.append(grip, num, title, sub, actions)
+  row.append(grip, num, title, actions)
   return row
+}
+
+function renderDrawer(root, ids, start, stars) {
+  const item = document.createElement('li')
+  item.className = 'drawer'
+  item.dataset.root = root.id
+  const open = !drawerCollapsed().has(root.id)
+  item.dataset.open = open ? 'true' : 'false'
+  const head = document.createElement('button')
+  head.type = 'button'
+  head.className = 'drawer-head'
+  head.setAttribute('aria-expanded', open ? 'true' : 'false')
+  const chevron = document.createElement('span')
+  chevron.className = 'drawer-chevron'
+  chevron.innerHTML = ICONS.chevron
+  const mark = document.createElement('span')
+  mark.className = 'drawer-mark'
+  mark.innerHTML = ICONS.folder
+  const name = document.createElement('span')
+  name.className = 'drawer-name'
+  name.textContent = root.name || ''
+  head.append(chevron, mark, name)
+  const files = document.createElement('ol')
+  files.className = 'drawer-files'
+  ids.forEach((id, offset) => files.append(renderRow(id, start + offset, stars.has(id))))
+  item.append(head, files)
+  return item
 }
 
 async function renderList() {
@@ -490,7 +949,18 @@ async function renderList() {
   if (token !== listToken) return
 
   const frag = document.createDocumentFragment()
-  ids.forEach((id, index) => frag.append(renderRow(id, index, stars.has(id))))
+  let index = 0
+  for (const run of listRuns(ids, (id) => {
+    const entry = state.entries.get(id)
+    return entry?.rootKey && state.roots.has(entry.rootKey) ? entry.rootKey : ''
+  })) {
+    const root = run.rootId && state.roots.get(run.rootId)
+    if (root) frag.append(renderDrawer(root, run.ids, index, stars))
+    else {
+      for (const id of run.ids) frag.append(renderRow(id, index, stars.has(id)))
+    }
+    index += run.ids.length
+  }
   els.list.replaceChildren(frag)
 
   const current = els.list.querySelector('[aria-current="true"]')
@@ -503,14 +973,11 @@ async function renderList() {
   els.clear.disabled = state.playlist.length === 0
   els.copyDocs.disabled = copying || state.playlist.length === 0
 
-  const index = ids.indexOf(state.currentId)
-  const atStart = index <= 0
-  const atEnd = !ids.length || index >= ids.length - 1
-  els.pagerPrev.disabled = atStart
-  els.pagerNext.disabled = atEnd
+  paintPager()
 }
 
 let copying = false
+let menuClearTimer = 0
 
 function copyOpenDocuments() {
   const ids = state.playlist.filter((id) => state.entries.has(id))
@@ -604,57 +1071,218 @@ function settleImages(root, ms) {
   })
 }
 
-async function openEntry(id, options = {}) {
-  const entry = state.entries.get(id)
-  if (!entry) return
-  if (!options.keepScroll) rememberScroll()
+function placeEntry(id, options = {}) {
+  const existing = active.panes.find((pane) => pane.entryId === id)
+  if (options.beside) {
+    if (existing) {
+      active.activePaneId = existing.id
+      active.currentId = id
+      return existing
+    }
+    const pane = { id: crypto.randomUUID(), entryId: id, width: 0, x: null }
+    const at = Math.max(0, active.panes.findIndex((item) => item.id === active.activePaneId))
+    active.panes.splice(at + 1, 0, pane)
+    seatPanes()
+    active.activePaneId = pane.id
+    active.currentId = id
+    return pane
+  }
+  const requested = options.paneId && active.panes.find((pane) => pane.id === options.paneId)
+  const pane = requested || activePane()
+  if (existing && existing.id !== pane.id) {
+    active.activePaneId = existing.id
+    active.currentId = id
+    return existing
+  }
+  pane.entryId = id
+  active.activePaneId = pane.id
+  active.currentId = id
+  return pane
+}
+
+async function renderPane(pane, options = {}) {
+  const view = paneViews.get(pane.id)
+  const entry = pane.entryId && state.entries.get(pane.entryId)
+  if (!view) return
+  if (!entry) {
+    view.reader.clear()
+    if (pane.id === active.activePaneId) {
+      shown = null
+      retargetWatch(null)
+    }
+    return
+  }
   const tabId = state.activeTabId
   const mode = active.mode
-  state.currentId = id
-  const token = ++openToken
-  const stale = () => token !== openToken || state.activeTabId !== tabId || state.currentId !== id
-  restoring = true
-  userScrolled = false
-  renderList()
-  saveLists()
-  els.sheet.setAttribute('aria-busy', 'true')
+  const id = entry.id
+  const token = (paneEpoch.get(pane.id) || 0) + 1
+  paneEpoch.set(pane.id, token)
+  if (pane.id === active.activePaneId) openToken = token
+  const stale = () => paneEpoch.get(pane.id) !== token || state.activeTabId !== tabId || !active.panes.some((item) => item.id === pane.id && item.entryId === id)
+  restoring += 1
+  userScrolledPanes.delete(pane.id)
+  view.sheet.setAttribute('aria-busy', 'true')
   try {
     const file = await readEntryFile(entry, state.roots)
     const text = await file.text()
     if (stale()) return
-    await reader.show(text, entry, stale)
+    await view.reader.show(text, entry, stale)
     if (stale()) return
     const saved = readingScroll(active, mode, id)
-    els.stage.scrollTop = saved
-    await settleImages(els.content, 900)
-    if (stale() || userScrolled) return
-    els.stage.scrollTop = saved
+    view.scroller.scrollTop = saved
+    await settleImages(view.content, 900)
+    if (stale() || userScrolledPanes.has(pane.id)) return
+    view.scroller.scrollTop = saved
     const late = () => {
-      if (userScrolled || stale()) return
-      restoring = true
-      els.stage.scrollTop = saved
-      restoring = false
+      if (userScrolledPanes.has(pane.id) || stale()) return
+      restoring += 1
+      view.scroller.scrollTop = saved
+      restoring -= 1
     }
-    for (const image of els.content.querySelectorAll('img')) {
+    for (const image of view.content.querySelectorAll('img')) {
       if (image.complete) continue
       image.addEventListener('load', late, { once: true })
       image.addEventListener('error', late, { once: true })
     }
-    shown = { id, mtime: file.lastModified, size: file.size, text }
-    missingNotified = null
-    retargetWatch(entry)
+    if (pane.id === active.activePaneId) {
+      shown = { id, mtime: file.lastModified, size: file.size, text }
+      missingNotified = null
+      retargetWatch(entry)
+    }
   } catch (error) {
     if (stale()) return
-    shown = null
-    retargetWatch(null)
-    reader.clear()
-    reader.fail(messageFor(error))
+    if (pane.id === active.activePaneId) {
+      shown = null
+      retargetWatch(null)
+    }
+    view.reader.clear()
+    view.reader.fail(messageFor(error))
     if (error?.name === 'NotAllowedError') await refreshPermission()
   } finally {
-    if (token === openToken) {
-      restoring = false
-      els.sheet.removeAttribute('aria-busy')
-    }
+    restoring = Math.max(0, restoring - 1)
+    if (paneEpoch.get(pane.id) === token) view.sheet.removeAttribute('aria-busy')
+  }
+}
+
+async function openEntry(id, options = {}) {
+  if (!state.entries.has(id)) return
+  if (!options.keepScroll) rememberScroll()
+  const pane = placeEntry(id, options)
+  syncPanes()
+  paintPager()
+  renderList()
+  saveLists()
+  await renderPane(pane, options)
+}
+
+function revealPane(pane) {
+  if (!pane || typeof pane.x !== 'number') return
+  const span = els.stage.clientWidth
+  const view = els.stage.scrollLeft
+  if (pane.x >= view && pane.x + Math.min(pane.width, span) <= view + span) return
+  els.stage.scrollLeft = Math.max(0, pane.x - 16)
+}
+
+async function openIdsBeside(ids) {
+  const unique = []
+  const seen = new Set()
+  for (const id of ids) {
+    if (!id || seen.has(id) || !state.entries.has(id)) continue
+    seen.add(id)
+    unique.push(id)
+  }
+  if (!unique.length) return
+  rememberScroll()
+  const width = readingWidth()
+  const origin = layoutApi.columnBox().x
+  const current = active.currentId
+  const panes = unique.map((entryId, index) => ({
+    id: crypto.randomUUID(),
+    entryId,
+    width,
+    x: origin + index * width,
+  }))
+  const focus = panes.find((pane) => pane.entryId === current) || panes[0]
+  active.panes = panes
+  active.activePaneId = focus.id
+  active.currentId = focus.entryId
+  syncPanes()
+  renderList()
+  saveLists()
+  revealPane(focus)
+  await Promise.all(panes.map((pane) => renderPane(pane)))
+}
+
+function closeBeside() {
+  if (active.panes.length < 2) return
+  rememberScroll()
+  for (const pane of active.panes) paneEpoch.set(pane.id, (paneEpoch.get(pane.id) || 0) + 1)
+  const keep = active.panes[0]
+  keep.entryId = null
+  keep.width = 0
+  keep.x = null
+  active.panes = [keep]
+  active.activePaneId = keep.id
+  active.currentId = null
+  shown = null
+  retargetWatch(null)
+  syncPanes()
+  activeView()?.reader.clear()
+  renderList()
+  saveLists()
+  els.stage.scrollLeft = 0
+}
+
+async function presentPanes() {
+  syncPanes()
+  renderList()
+  const panes = active.panes.filter((pane) => pane.entryId && state.entries.has(pane.entryId))
+  if (!panes.length) {
+    activeView()?.reader.clear()
+    shown = null
+    retargetWatch(null)
+    return
+  }
+  await Promise.all(panes.map((pane) => renderPane(pane, { keepScroll: true })))
+}
+
+function activatePane(paneId) {
+  const pane = active.panes.find((item) => item.id === paneId)
+  if (!pane || pane.id === active.activePaneId) return
+  rememberScroll()
+  active.activePaneId = pane.id
+  active.currentId = pane.entryId
+  syncPanes()
+  renderList()
+  saveLists()
+  const entry = pane.entryId && state.entries.get(pane.entryId)
+  if (entry) retargetWatch(entry)
+  else retargetWatch(null)
+}
+
+function closePane(paneId) {
+  if (active.panes.length < 2) return
+  rememberScroll()
+  const index = active.panes.findIndex((pane) => pane.id === paneId)
+  if (index < 0) return
+  const closing = active.panes[index]
+  active.panes.splice(index, 1)
+  if (closing.id === active.activePaneId) {
+    const neighbor = active.panes[index] || active.panes[index - 1]
+    active.activePaneId = neighbor.id
+    active.currentId = neighbor.entryId
+  }
+  if (active.panes.length === 1) adoptSingle(active.panes[0])
+  syncPanes()
+  renderList()
+  saveLists()
+  const pane = activePane()
+  const entry = pane.entryId && state.entries.get(pane.entryId)
+  if (entry) retargetWatch(entry)
+  else {
+    shown = null
+    retargetWatch(null)
+    activeView()?.reader.clear()
   }
 }
 
@@ -695,10 +1323,11 @@ async function refreshCurrent() {
       shown = { id, mtime: file.lastModified, size: file.size, text }
       return
     }
-    const scroll = els.stage.scrollTop
-    await reader.show(text, entry, () => token !== openToken || state.currentId !== id)
+    const view = activeView()
+    const scroll = view?.scroller.scrollTop || 0
+    await view?.reader.show(text, entry, () => token !== openToken || state.currentId !== id)
     if (token !== openToken || state.currentId !== id) return
-    els.stage.scrollTop = scroll
+    if (view) view.scroller.scrollTop = scroll
     state.scroll[id] = scroll
     shown = { id, mtime: file.lastModified, size: file.size, text }
     missingNotified = null
@@ -888,13 +1517,17 @@ async function refreshFolders() {
     if (removedCount === 1) notes.push(t('removedOne'))
     else if (removedCount) notes.push(t('removedMany', { n: removedCount }))
 
+    for (const goneId of gone) {
+      if (goneId !== state.currentId) releasePanes(goneId)
+    }
     if (removedCurrent) {
       state.currentId = null
       await saveLists()
       const next = neighbor || added[0]?.id || null
       if (next) await openEntry(next)
       else {
-        reader.clear()
+        syncPanes()
+        activeView()?.reader.clear()
         await renderList()
       }
     } else if (!state.currentId && added[0]) {
@@ -937,13 +1570,54 @@ async function retargetWatch(entry) {
   }
 }
 
-function step(delta) {
-  const ids = activeIds()
-  if (!ids.length) return
-  let index = ids.indexOf(state.currentId)
+function neighborId(delta) {
+  const ids = activeIds().filter((id) => state.entries.has(id))
+  if (!ids.length) return null
+  const blocked = new Set(active.panes
+    .filter((pane) => pane.id !== active.activePaneId)
+    .map((pane) => pane.entryId)
+    .filter(Boolean))
+  let index = ids.indexOf(activePane()?.entryId)
   if (index < 0) index = delta > 0 ? -1 : ids.length
-  const next = ids[index + delta]
-  if (next) openEntry(next)
+  for (let cursor = index + delta; cursor >= 0 && cursor < ids.length; cursor += delta) {
+    if (!blocked.has(ids[cursor])) return ids[cursor]
+  }
+  return null
+}
+
+function paintPager() {
+  const prev = !neighborId(-1)
+  const next = !neighborId(1)
+  els.pagerPrev.disabled = prev
+  els.pagerNext.disabled = next
+  const menuPrev = $('menu-prev')
+  const menuNext = $('menu-next')
+  if (menuPrev) menuPrev.disabled = prev
+  if (menuNext) menuNext.disabled = next
+  paintBesideClose()
+}
+
+function paintBesideClose() {
+  const open = active.panes.length >= 2
+  const label = t('closeBeside')
+  const hint = t('closeBesideHint')
+  const bar = $('close-beside')
+  const list = $('close-beside-list')
+  bar.hidden = !open
+  list.hidden = !open
+  bar.title = hint
+  bar.setAttribute('aria-label', label)
+  list.textContent = label
+  list.title = hint
+}
+
+function step(delta) {
+  const id = neighborId(delta)
+  if (!id) {
+    paintPager()
+    return
+  }
+  openEntry(id)
 }
 
 async function adoptRoot(dirHandle) {
@@ -1070,15 +1744,16 @@ async function openFiles() {
   }
 }
 
-async function openRelative(path) {
-  const current = state.entries.get(state.currentId)
+async function openRelative(path, paneId) {
+  const pane = active.panes.find((item) => item.id === paneId) || activePane()
+  const current = state.entries.get(pane?.entryId || state.currentId)
   if (!current?.rootKey || !path) return
   const existing = state.playlist
     .map((id) => state.entries.get(id))
     .find((entry) => entry && entry.rootKey === current.rootKey && entry.relativePath === path)
   if (existing) {
     if (state.mode !== 'playlist') setMode('playlist')
-    await openEntry(existing.id)
+    await openEntry(existing.id, { paneId: pane?.id })
     return
   }
   noteSeen(current.rootKey, [path])
@@ -1090,7 +1765,7 @@ async function openRelative(path) {
     fileHandle: null,
   }
   await appendEntries([entry], { announce: true })
-  await openEntry(entry.id)
+  await openEntry(entry.id, { paneId: pane?.id })
 }
 
 function supportsPicker(handle) {
@@ -1137,7 +1812,7 @@ async function grantPermission() {
     }
   }
   await refreshPermission()
-  if (state.currentId) await openEntry(state.currentId)
+  if (active.panes.some((pane) => pane.entryId)) await presentPanes()
   else if (state.playlist[0]) await openEntry(state.playlist[0])
 }
 
@@ -1153,43 +1828,58 @@ function bindReorder() {
       id: row.dataset.id,
       pointerId: event.pointerId,
       indicator: document.createElement('div'),
+      moved: false,
+      beforeId: row.dataset.id,
     }
     drag.indicator.className = 'drop-line'
     try { grip.setPointerCapture(event.pointerId) } catch { /* 캡처할 포인터가 없을 수 있습니다. */ }
   })
 
+  function insertionPoint(clientY) {
+    const rows = [...els.list.querySelectorAll('.row')]
+    const targets = []
+    for (const row of rows) {
+      if (row.getBoundingClientRect().height > 0) targets.push({ kind: 'row', el: row })
+    }
+    for (const drawer of els.list.querySelectorAll('.drawer[data-open="false"]')) {
+      const head = drawer.querySelector('.drawer-head')
+      if (head) targets.push({ kind: 'head', el: head, drawer })
+    }
+    targets.sort((a, b) => a.el.getBoundingClientRect().top - b.el.getBoundingClientRect().top)
+    for (const target of targets) {
+      const rect = target.el.getBoundingClientRect()
+      if (clientY >= rect.top + rect.height / 2) continue
+      if (target.kind === 'row') return { beforeId: target.el.dataset.id, anchor: target.el }
+      const group = [...target.drawer.querySelectorAll('.row')]
+      if (!group.length) continue
+      return { beforeId: group[0].dataset.id, anchor: target.drawer.querySelector('.drawer-files') }
+    }
+    return { beforeId: null, anchor: null }
+  }
+
   els.list.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.pointerId) return
-    const rows = [...els.list.querySelectorAll('.row')]
-    let placed = false
+    const point = insertionPoint(event.clientY)
+    drag.moved = true
+    drag.beforeId = point.beforeId
     drag.indicator.remove()
-    for (const row of rows) {
-      const rect = row.getBoundingClientRect()
-      if (event.clientY < rect.top + rect.height / 2) {
-        row.before(drag.indicator)
-        placed = true
-        break
-      }
-    }
-    if (!placed) els.list.append(drag.indicator)
+    if (point.anchor) point.anchor.before(drag.indicator)
+    else els.list.append(drag.indicator)
   })
 
   async function finish(event) {
     if (!drag || event.pointerId !== drag.pointerId) return
-    const { id, indicator } = drag
+    const { id, indicator, moved, beforeId } = drag
     drag = null
-    const rows = [...els.list.querySelectorAll('.row')]
-    let target = rows.length
-    const next = indicator.nextElementSibling
-    if (next?.classList.contains('row')) target = rows.indexOf(next)
     indicator.remove()
+    if (!moved) return
     const ids = activeIds().slice()
     const from = ids.indexOf(id)
-    if (from < 0) return
+    let insertAt = beforeId ? ids.indexOf(beforeId) : ids.length
+    if (from < 0 || insertAt < 0) return
+    if (insertAt === from || insertAt === from + 1) return
     ids.splice(from, 1)
-    let insertAt = target
-    if (from < target) insertAt -= 1
-    if (insertAt === from) return
+    if (from < insertAt) insertAt -= 1
     ids.splice(insertAt, 0, id)
     if (state.mode === 'favorites') state.favorites = ids
     else state.playlist = ids
@@ -1201,6 +1891,15 @@ function bindReorder() {
   els.list.addEventListener('pointercancel', finish)
 
   els.list.addEventListener('click', async (event) => {
+    const head = event.target.closest('.drawer-head')
+    if (head) {
+      const drawer = head.closest('.drawer')
+      const open = drawer.dataset.open !== 'true'
+      drawer.dataset.open = open ? 'true' : 'false'
+      head.setAttribute('aria-expanded', open ? 'true' : 'false')
+      setDrawerOpen(drawer.dataset.root, open)
+      return
+    }
     const row = event.target.closest('.row')
     if (!row) return
     const action = event.target.closest('[data-action]')?.dataset.action
@@ -1213,7 +1912,8 @@ function bindReorder() {
       await removeFromPlaylist(row.dataset.id)
       return
     }
-    await openEntry(row.dataset.id)
+    if (event.ctrlKey || event.metaKey) await openEntry(row.dataset.id, { beside: true })
+    else await openEntry(row.dataset.id)
   })
 }
 
@@ -1244,7 +1944,28 @@ window.addEventListener('drop', async (event) => {
   event.preventDefault()
   dragDepth = 0
   els.app.classList.remove('dropping')
-  const handles = await itemsFromDataTransfer(event.dataTransfer)
+  const items = [...event.dataTransfer.items].filter((item) => item.kind === 'file')
+  const filesNow = items.map((item) => {
+    try { return item.getAsFile() } catch { return null }
+  })
+  const handles = await Promise.all(items.map(async (item, index) => {
+    const file = filesNow[index]
+    if (typeof item.getAsFileSystemHandle === 'function') {
+      try {
+        const pending = item.getAsFileSystemHandle()
+        const handle = file
+          ? await Promise.race([
+            pending,
+            new Promise((resolve) => setTimeout(() => resolve(null), 300)),
+          ])
+          : await pending
+        if (handle) return handle
+      } catch {
+        // 바로 잡아 둔 파일로 이어 갑니다.
+      }
+    }
+    return file
+  }))
   await ingestHandles(handles.filter(Boolean))
 })
 
@@ -1291,30 +2012,47 @@ async function chooseFont(id, rerender) {
   setReaderFont(preset.family)
   paintFontChoice(preset)
   await preset.load?.()
-  if (rerender && state.currentId) await openEntry(state.currentId)
+  if (rerender && active.panes.some((pane) => pane.entryId)) await presentPanes()
+}
+
+const THEMES = [
+  { id: 'light', name: 'lightName', night: false },
+  { id: 'sepia', name: 'sepiaName', night: false },
+  { id: 'gray', name: 'grayName', night: true },
+  { id: 'dim', name: 'dimName', night: true },
+  { id: 'dark', name: 'darkName', night: true },
+]
+
+function knownTheme(theme) {
+  return THEMES.some((item) => item.id === theme) ? theme : 'light'
+}
+
+function themeById(theme) {
+  return THEMES.find((item) => item.id === theme) || THEMES[0]
 }
 
 function paintTheme() {
-  const dark = document.documentElement.dataset.theme === 'dark'
-  els.theme.setAttribute('aria-pressed', dark ? 'true' : 'false')
-  els.theme.title = t('themeTitle')
-  els.theme.setAttribute('aria-label', t(dark ? 'themeDark' : 'themeLight'))
+  const current = themeById(knownTheme(document.documentElement.dataset.theme))
+  const label = `${t('themeTitle')}, ${t(current.name)}`
+  els.theme.title = label
+  els.theme.setAttribute('aria-label', label)
 }
 
 function applyTheme(theme, rerender) {
-  const next = theme === 'dark' ? 'dark' : 'light'
+  const next = knownTheme(theme)
   document.documentElement.dataset.theme = next
   localStorage.setItem('mdreader.theme', next)
-  setReaderTheme(next)
+  setReaderTheme(themeById(next).night ? 'dark' : 'light')
   paintTheme()
   hostPost({ command: 'theme', value: next })
-  if (rerender && state.currentId) openEntry(state.currentId)
+  if (!$('app-menu').hidden) paintAppMenu()
+  if (rerender && active.panes.some((pane) => pane.entryId)) presentPanes()
 }
 
 function applyLanguage() {
   const code = getLang()
   document.documentElement.lang = code
-  els.lang.textContent = code === 'ko' ? 'KO' : 'EN'
+  els.lang.textContent = langChoice(code).short
   els.lang.title = t('langTitle')
   els.lang.setAttribute('aria-label', t('langLabel'))
   paintTheme()
@@ -1336,16 +2074,19 @@ function applyLanguage() {
   els.labelFavorites.textContent = t('favorites')
   els.permText.textContent = t('perm')
   $('perm-btn').textContent = t('permBtn')
-  els.pagerPrev.textContent = t('prev')
-  els.pagerNext.textContent = t('next')
+  $('list-beside').textContent = t('openBeside')
+  $('list-folder-beside').textContent = t('openFolderBeside')
+  paintReadChrome()
+  for (const close of document.querySelectorAll('.pill-x')) close.setAttribute('aria-label', t('paneClose'))
   layoutApi.applyLayoutText()
   buildFontMenu()
   paintFontChoice(presetById(localStorage.getItem('mdreader.font') || 'pretendard'))
+  paintAppMenu()
   renderList()
-  if (!state.currentId) reader.clear()
+  if (!state.currentId) activeView()?.reader.clear()
 }
 
-setReaderTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')
+setReaderTheme(themeById(knownTheme(document.documentElement.dataset.theme)).night ? 'dark' : 'light')
 applyLanguage()
 chooseFont(localStorage.getItem('mdreader.font') || 'pretendard', false)
 
@@ -1371,24 +2112,590 @@ document.addEventListener('click', (event) => {
   if (!event.target.closest('.font-row')) closeFontMenu()
 })
 
-els.lang.addEventListener('click', () => {
+els.lang.addEventListener('click', (event) => {
+  event.stopPropagation()
   closeFontMenu()
-  setLang(getLang() === 'en' ? 'ko' : 'en')
+  const fly = $('menu-flyout')
+  if (!fly.hidden && fly.dataset.anchor === 'rail') {
+    hideFlyout()
+    return
+  }
+  closeAppMenu()
+  showFlyout('lang', els.lang, 'rail')
+})
+
+els.theme.addEventListener('click', (event) => {
+  event.stopPropagation()
+  closeFontMenu()
+  const fly = $('menu-flyout')
+  if (!fly.hidden && fly.dataset.kind === 'theme' && fly.dataset.anchor === 'rail') {
+    hideFlyout()
+    return
+  }
+  closeAppMenu()
+  showFlyout('theme', els.theme, 'rail')
+})
+
+$('app-menu').addEventListener('click', (event) => {
+  const flyRow = event.target.closest('[data-flyout]')
+  if (flyRow) {
+    showFlyout(flyRow.dataset.flyout, flyRow, 'menu')
+    return
+  }
+  const cmd = event.target.closest('[data-cmd]')?.dataset.cmd
+  if (!cmd) return
+  if (cmd === 'files') { closeAppMenu(); openFiles(); return }
+  if (cmd === 'folder') { closeAppMenu(); openFolder(); return }
+  if (cmd === 'folder-tab') { closeAppMenu(); openFolder({ newTab: true }); return }
+  if (cmd === 'copy') { closeAppMenu(); copyOpenDocuments(); return }
+  if (cmd === 'clear') {
+    if (!menuClearTimer) { armMenuClear(); return }
+    closeAppMenu()
+    clearPlaylist()
+  }
+})
+
+$('app-menu').addEventListener('pointerover', (event) => {
+  const row = event.target.closest('[data-flyout]')
+  if (row) showFlyout(row.dataset.flyout, row, 'menu')
+  else hideFlyout()
+})
+
+$('app-menu').addEventListener('pointerleave', (event) => {
+  if (event.relatedTarget?.closest?.('#menu-flyout')) return
+  hideFlyout()
+})
+
+$('menu-flyout').addEventListener('pointerleave', (event) => {
+  if (event.relatedTarget?.closest?.('#app-menu, #menu-flyout')) return
+  hideFlyout()
+})
+
+$('menu-flyout').addEventListener('click', (event) => {
+  const font = event.target.closest('[data-font]')
+  if (font) {
+    closeAppMenu()
+    chooseFont(font.dataset.font, true)
+    return
+  }
+  const theme = event.target.closest('[data-theme-id]')
+  if (theme) {
+    closeAppMenu()
+    applyTheme(theme.dataset.themeId, true)
+    return
+  }
+  const next = event.target.closest('[data-lang]')
+  if (!next) return
+  closeAppMenu()
+  setLang(next.dataset.lang)
   applyLanguage()
 })
 
-els.theme.addEventListener('click', () => {
-  closeFontMenu()
-  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark', true)
+$('app-menu').addEventListener('contextmenu', (event) => event.preventDefault())
+$('menu-flyout').addEventListener('contextmenu', (event) => event.preventDefault())
+
+$('app-menu').addEventListener('keydown', (event) => {
+  const row = event.target.closest('[data-flyout]')
+  if (event.key === 'ArrowRight' && row) {
+    event.preventDefault()
+    showFlyout(row.dataset.flyout, row, 'menu')
+    $('menu-flyout').querySelector('button')?.focus()
+  }
 })
+
+$('menu-flyout').addEventListener('keydown', (event) => {
+  if (event.key !== 'ArrowLeft') return
+  event.preventDefault()
+  const back = $('app-menu').querySelector('.is-open')
+  hideFlyout()
+  if (!$('app-menu').hidden) back?.focus()
+})
+
+function paintReadChrome() {
+  const open = layoutApi.layout.railOpen !== false
+  const listLabel = open ? t('listClose') : t('listOpen')
+  const toggle = $('rail-toggle')
+  toggle.title = listLabel
+  toggle.setAttribute('aria-label', listLabel)
+  toggle.setAttribute('aria-pressed', open ? 'true' : 'false')
+  $('menu-list').textContent = listLabel
+  els.pagerPrev.title = t('prevName')
+  els.pagerNext.title = t('nextName')
+  els.pagerPrev.setAttribute('aria-label', t('prevName'))
+  els.pagerNext.setAttribute('aria-label', t('nextName'))
+  $('menu-prev').textContent = t('prevName')
+  $('menu-next').textContent = t('nextName')
+  for (const pill of document.querySelectorAll('.column-pill')) {
+    pill.title = t('sheetGripTitle')
+    pill.setAttribute('aria-label', t('sheetGripAria'))
+  }
+  const resizeLabel = t('resizeTitle', { n: 980 })
+  const widthLabel = t('widthAria', { n: 980 })
+  for (const edge of document.querySelectorAll('.pane-edge')) {
+    edge.title = resizeLabel
+    edge.setAttribute('aria-label', widthLabel)
+  }
+  placeDocScroll()
+}
+
+function toggleList() {
+  layoutApi.toggleRail()
+  layoutFrames()
+  paintReadChrome()
+}
+
+function hideMenus() {
+  $('tab-menu').hidden = true
+  $('list-menu').hidden = true
+  $('read-menu').hidden = true
+  closeAppMenu()
+}
+
+function disarmMenuClear() {
+  clearTimeout(menuClearTimer)
+  menuClearTimer = 0
+}
+
+function langChoice(id) {
+  return LANGS.find((item) => item.id === id) || LANGS[0]
+}
+
+function menuTick() {
+  const tick = document.createElement('i')
+  tick.className = 'tick'
+  tick.setAttribute('aria-hidden', 'true')
+  return tick
+}
+
+function paintAppMenu() {
+  const menu = $('app-menu')
+  const labels = {
+    files: t('openFiles'),
+    folder: t('openFolder'),
+    'folder-tab': t('openFolderTab'),
+    copy: t('copy'),
+    clear: menuClearTimer ? t('clearNote') : t('clear'),
+  }
+  for (const [cmd, text] of Object.entries(labels)) {
+    const button = menu.querySelector(`[data-cmd="${cmd}"]`)
+    button.textContent = text
+    if (cmd === 'copy') {
+      button.disabled = copying || state.playlist.length === 0
+      button.title = t('copyTitle')
+    }
+    if (cmd === 'clear') {
+      button.disabled = state.playlist.length === 0
+      button.classList.toggle('danger', menuClearTimer !== 0)
+    }
+  }
+  const theme = menu.querySelector('[data-flyout="theme"]')
+  theme.querySelector('[data-label]').textContent = t('themeTitle')
+  theme.querySelector('[data-value]').textContent = t(themeById(knownTheme(document.documentElement.dataset.theme)).name)
+  const font = menu.querySelector('[data-flyout="font"]')
+  font.querySelector('[data-label]').textContent = t('font')
+  font.querySelector('[data-value]').textContent = presetById(localStorage.getItem('mdreader.font') || 'pretendard').label
+  const language = menu.querySelector('[data-flyout="lang"]')
+  language.querySelector('[data-label]').textContent = t('langTitle')
+  language.querySelector('[data-value]').textContent = langChoice(getLang()).name
+}
+
+function hideFlyout() {
+  const fly = $('menu-flyout')
+  fly.hidden = true
+  fly.replaceChildren()
+  delete fly.dataset.kind
+  delete fly.dataset.anchor
+  for (const row of $('app-menu').querySelectorAll('[data-flyout]')) row.classList.remove('is-open')
+}
+
+function closeAppMenu() {
+  disarmMenuClear()
+  $('app-menu').hidden = true
+  hideFlyout()
+  $('tab-drop')?.setAttribute('aria-expanded', 'false')
+}
+
+function placeMenu(menu, anchor, beside) {
+  const pad = 8
+  const width = menu.offsetWidth
+  const height = menu.offsetHeight
+  const rect = anchor.getBoundingClientRect()
+  let left = beside ? rect.right - 4 : rect.left
+  let top = beside ? rect.top : rect.bottom + 4
+  if (left + width > window.innerWidth - pad) {
+    left = beside ? rect.left - width + 4 : window.innerWidth - width - pad
+  }
+  if (top + height > window.innerHeight - pad) {
+    top = beside ? window.innerHeight - height - pad : rect.top - height - 4
+  }
+  menu.style.left = `${Math.max(pad, left)}px`
+  menu.style.top = `${Math.max(pad, top)}px`
+}
+
+function showFlyout(kind, anchor, source) {
+  const fly = $('menu-flyout')
+  const from = source || 'menu'
+  if (!fly.hidden && fly.dataset.kind === kind && fly.dataset.anchor === from && anchor.classList.contains('is-open')) return
+  fly.dataset.kind = kind
+  fly.dataset.anchor = from
+  fly.replaceChildren()
+  if (kind === 'theme') {
+    const current = knownTheme(document.documentElement.dataset.theme)
+    for (const item of THEMES) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.themeId = item.id
+      button.setAttribute('aria-checked', item.id === current ? 'true' : 'false')
+      const label = document.createElement('span')
+      label.textContent = t(item.name)
+      button.append(label)
+      if (item.id === current) button.append(menuTick())
+      fly.append(button)
+    }
+  } else if (kind === 'font') {
+    const current = localStorage.getItem('mdreader.font') || 'pretendard'
+    for (const preset of FONT_PRESETS) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.font = preset.id
+      button.title = `${preset.label} · ${t(preset.note)}`
+      button.style.fontFamily = preset.family
+      button.setAttribute('aria-checked', preset.id === current ? 'true' : 'false')
+      const label = document.createElement('span')
+      label.textContent = preset.label
+      button.append(label)
+      if (preset.id === current) button.append(menuTick())
+      fly.append(button)
+    }
+    Promise.all(FONT_PRESETS.map((preset) => preset.load?.()))
+  } else {
+    const current = getLang()
+    for (const choice of LANGS) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.lang = choice.id
+      button.setAttribute('aria-checked', choice.id === current ? 'true' : 'false')
+      const label = document.createElement('span')
+      label.textContent = choice.name
+      button.append(label)
+      if (choice.id === current) button.append(menuTick())
+      fly.append(button)
+    }
+  }
+  fly.hidden = false
+  for (const row of $('app-menu').querySelectorAll('[data-flyout]')) {
+    row.classList.toggle('is-open', row === anchor)
+  }
+  placeMenu(fly, anchor, true)
+}
+
+function openAppMenu() {
+  $('tab-menu').hidden = true
+  $('list-menu').hidden = true
+  $('read-menu').hidden = true
+  closeFontMenu()
+  disarmMenuClear()
+  paintAppMenu()
+  const menu = $('app-menu')
+  menu.hidden = false
+  const anchor = $('tab-drop')
+  if (anchor) placeMenu(menu, anchor, false)
+  anchor?.setAttribute('aria-expanded', 'true')
+}
+
+function armMenuClear() {
+  menuClearTimer = setTimeout(() => {
+    menuClearTimer = 0
+    if (!$('app-menu').hidden) paintAppMenu()
+  }, 4000)
+  paintAppMenu()
+}
+
+function showReadMenu(x, y) {
+  hideMenus()
+  paintPager()
+  paintReadChrome()
+  const menu = $('read-menu')
+  menu.hidden = false
+  const pad = 8
+  const width = menu.offsetWidth
+  const height = menu.offsetHeight
+  menu.style.left = `${Math.max(pad, Math.min(x, window.innerWidth - width - pad))}px`
+  menu.style.top = `${Math.max(pad, Math.min(y, window.innerHeight - height - pad))}px`
+}
 
 els.pagerPrev.addEventListener('click', () => step(-1))
 els.pagerNext.addEventListener('click', () => step(1))
+$('rail-toggle').addEventListener('click', toggleList)
+$('menu-list').addEventListener('click', () => {
+  $('read-menu').hidden = true
+  toggleList()
+})
+$('menu-prev').addEventListener('click', () => {
+  $('read-menu').hidden = true
+  step(-1)
+})
+$('menu-next').addEventListener('click', () => {
+  $('read-menu').hidden = true
+  step(1)
+})
+$('read-menu').addEventListener('contextmenu', (event) => event.preventDefault())
+const stageWrap = $('stage-wrap')
+let chromeTimer = 0
+function showChrome(on) {
+  stageWrap.classList.toggle('chrome-hot', on)
+}
+stageWrap.addEventListener('pointermove', (event) => {
+  const top = event.clientY - stageWrap.getBoundingClientRect().top
+  const onChrome = event.target.closest('.column-pill, .grip-bar')
+  if (top < 72 || onChrome) {
+    clearTimeout(chromeTimer)
+    showChrome(true)
+  } else if (stageWrap.classList.contains('chrome-hot')) {
+    clearTimeout(chromeTimer)
+    chromeTimer = setTimeout(() => showChrome(false), 320)
+  }
+})
+stageWrap.addEventListener('pointerleave', () => {
+  clearTimeout(chromeTimer)
+  chromeTimer = setTimeout(() => showChrome(false), 320)
+})
+window.addEventListener('resize', () => layoutFrames())
+let listMenuId = null
+let listMenuIds = null
+function placeListMenu(x, y) {
+  const menu = $('list-menu')
+  menu.hidden = false
+  const pad = 8
+  const width = menu.offsetWidth
+  const height = menu.offsetHeight
+  menu.style.left = `${Math.max(pad, Math.min(x, window.innerWidth - width - pad))}px`
+  menu.style.top = `${Math.max(pad, Math.min(y, window.innerHeight - height - pad))}px`
+}
+els.list.addEventListener('contextmenu', (event) => {
+  const row = event.target.closest('.row')
+  const head = event.target.closest('.drawer-head')
+  if (row && !event.target.closest('[data-action]')) {
+    event.preventDefault()
+    event.stopPropagation()
+    listMenuId = row.dataset.id
+    listMenuIds = null
+    $('list-beside').hidden = false
+    $('list-folder-beside').hidden = true
+    hideMenus()
+    placeListMenu(event.clientX, event.clientY)
+    return
+  }
+  if (!head) return
+  const drawer = head.closest('.drawer')
+  const ids = [...drawer.querySelectorAll('.row')].map((item) => item.dataset.id).filter((id) => state.entries.has(id))
+  if (!ids.length) return
+  event.preventDefault()
+  event.stopPropagation()
+  listMenuId = null
+  listMenuIds = ids
+  $('list-beside').hidden = true
+  $('list-folder-beside').hidden = false
+  hideMenus()
+  placeListMenu(event.clientX, event.clientY)
+})
+$('list-menu').addEventListener('contextmenu', (event) => event.preventDefault())
+$('list-beside').addEventListener('click', () => {
+  $('list-menu').hidden = true
+  if (listMenuId) openEntry(listMenuId, { beside: true })
+})
+$('list-folder-beside').addEventListener('click', () => {
+  $('list-menu').hidden = true
+  if (listMenuIds) openIdsBeside(listMenuIds)
+})
+$('close-beside').addEventListener('click', closeBeside)
+$('close-beside-list').addEventListener('click', closeBeside)
+els.stage.addEventListener('click', (event) => {
+  const close = event.target.closest('.pill-x')
+  if (close) {
+    closePane(close.closest('.sheet')?.dataset.pane)
+    return
+  }
+  const pill = event.target.closest('.column-pill')
+  if (!pill || pill.dataset.dragged === 'true') return
+  activatePane(pill.closest('.sheet')?.dataset.pane)
+})
+function trackPointer(event, target, onMove, prevent = true, onEnd) {
+  if (prevent) event.preventDefault()
+  target.classList.add('dragging')
+  let ended = false
+  const move = (ev) => {
+    if (ev.pointerId !== event.pointerId) return
+    onMove(ev)
+  }
+  const up = (ev) => {
+    if (ended || ev.pointerId !== event.pointerId) return
+    ended = true
+    target.classList.remove('dragging')
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', up)
+    window.removeEventListener('pointercancel', up)
+    onEnd?.()
+    saveLists()
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', up)
+  window.addEventListener('pointercancel', up)
+}
+
+els.stage.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return
+  const join = event.target.closest('.pane-join')
+  if (join) {
+    const left = active.panes.find((pane) => pane.id === join.dataset.left)
+    const right = active.panes.find((pane) => pane.id === join.dataset.right)
+    if (!left || !right) return
+    const origin = event.clientX
+    const leftWidth = left.width
+    const rightWidth = right.width
+    trackPointer(event, join, (ev) => {
+      let delta = ev.clientX - origin
+      let nextLeft = leftWidth + delta
+      let nextRight = rightWidth - delta
+      if (nextLeft < SPLIT_MIN) {
+        nextLeft = SPLIT_MIN
+        nextRight = leftWidth + rightWidth - SPLIT_MIN
+      }
+      if (nextRight < SPLIT_MIN) {
+        nextRight = SPLIT_MIN
+        nextLeft = leftWidth + rightWidth - SPLIT_MIN
+      }
+      left.width = nextLeft
+      right.width = nextRight
+      right.x = left.x + left.width
+      layoutFrames()
+    })
+    return
+  }
+  const edge = event.target.closest('.pane-edge')
+  if (edge && !edge.hidden) {
+    const sheet = edge.closest('.sheet')
+    const pane = active.panes.find((item) => item.id === sheet?.dataset.pane)
+    if (!pane) return
+    const origin = event.clientX
+    const startWidth = pane.width
+    const startLeft = pane.x
+    const growRight = edge.classList.contains('e')
+    if (active.panes.length === 1) {
+      trackPointer(event, edge, (ev) => {
+        const next = layoutApi.snapEdge(growRight ? 'e' : 'w', {
+          originX: origin,
+          left: startLeft,
+          width: startWidth,
+        }, ev.clientX, stageWidth())
+        layoutApi.layout.columnWidth = next.width
+        layoutApi.layout.columnAnchor = next.anchor
+        layoutFrames()
+        layoutApi.showFloater(ev.clientX, ev.clientY, next.label)
+      }, true, () => {
+        layoutApi.endGesture()
+        layoutApi.commit()
+      })
+      return
+    }
+    trackPointer(event, edge, (ev) => {
+      const delta = ev.clientX - origin
+      if (growRight) pane.width = Math.max(SPLIT_MIN, Math.round(startWidth + delta))
+      else {
+        const next = Math.max(SPLIT_MIN, Math.round(startWidth - delta))
+        pane.x = Math.max(0, startLeft + (startWidth - next))
+        pane.width = next
+      }
+      layoutFrames()
+    })
+    return
+  }
+  const name = event.target.closest('.column-pill')
+  if (!name || event.target.closest('.pill-x')) return
+  const sheet = name.closest('.sheet')
+  const pane = active.panes.find((item) => item.id === sheet?.dataset.pane)
+  if (!pane) return
+  name.dataset.dragged = 'false'
+  const origin = event.clientX
+  const startLeft = pane.x
+  const startWidth = pane.width
+  if (active.panes.length === 1) {
+    trackPointer(event, name, (ev) => {
+      if (Math.abs(ev.clientX - origin) > 3) name.dataset.dragged = 'true'
+      const next = layoutApi.snapPosition(startLeft + (ev.clientX - origin), startWidth, stageWidth())
+      layoutApi.layout.columnAnchor = next.anchor
+      layoutFrames()
+      layoutApi.placeGuides(next.guide)
+      layoutApi.showFloater(ev.clientX, ev.clientY, next.label)
+    }, false, () => {
+      layoutApi.endGesture()
+      layoutApi.commit()
+    })
+    return
+  }
+  trackPointer(event, name, (ev) => {
+    if (Math.abs(ev.clientX - origin) > 3) name.dataset.dragged = 'true'
+    pane.x = Math.max(0, startLeft + (ev.clientX - origin))
+    stickPane(pane)
+    if (pane.x < 0) pane.x = 0
+    layoutFrames()
+  }, false)
+})
+els.stage.addEventListener('dblclick', (event) => {
+  const pill = event.target.closest('.column-pill')
+  if (!pill || event.target.closest('.pill-x') || active.panes.length !== 1) return
+  event.preventDefault()
+  layoutApi.resetColumn()
+  layoutFrames()
+  saveLists()
+})
+els.stage.addEventListener('keydown', (event) => {
+  const pill = event.target.closest?.('.column-pill')
+  if (!pill) return
+  const amount = event.shiftKey ? 80 : 24
+  if (active.panes.length === 1) {
+    if (event.key === 'Home') {
+      event.preventDefault()
+      layoutApi.resetColumn()
+      layoutFrames()
+      saveLists()
+      return
+    }
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    const box = layoutApi.columnBox()
+    const free = Math.max(0, stageWidth() - box.width)
+    const left = Math.min(free, Math.max(0, box.x + (event.key === 'ArrowLeft' ? -amount : amount)))
+    layoutApi.layout.columnAnchor = free === 0 ? 0.5 : left / free
+    layoutApi.commit()
+    layoutFrames()
+    saveLists()
+    return
+  }
+  const moved = active.panes.find((item) => item.id === pill.closest('.sheet')?.dataset.pane)
+  if (!moved || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
+  event.preventDefault()
+  moved.x = Math.max(0, moved.x + (event.key === 'ArrowLeft' ? -amount : amount))
+  stickPane(moved)
+  layoutFrames()
+  saveLists()
+})
+els.stage.addEventListener('contextmenu', (event) => {
+  event.preventDefault()
+  showReadMenu(event.clientX, event.clientY)
+})
 $('open-files').addEventListener('click', openFiles)
 $('open-folder').addEventListener('click', () => openFolder())
 $('open-folder-tab').addEventListener('click', () => openFolder({ newTab: true }))
 $('tabs').addEventListener('click', (event) => {
+  if (event.target.id === 'tab-drop' || event.target.closest('#tab-drop')) {
+    event.stopPropagation()
+    if ($('app-menu').hidden) openAppMenu()
+    else closeAppMenu()
+    return
+  }
   if (event.target.id === 'tab-add') {
+    closeAppMenu()
     createTab()
     return
   }
@@ -1419,7 +2726,10 @@ $('tab-close-menu').addEventListener('click', () => {
   $('tab-menu').hidden = true
   if (menuTab) closeTab(menuTab)
 })
-document.addEventListener('click', () => { $('tab-menu').hidden = true })
+document.addEventListener('click', (event) => {
+  if (event.target.closest('#read-menu, #tab-menu, #list-menu, #app-menu, #menu-flyout, #lang, #theme')) return
+  hideMenus()
+})
 $('win-min').addEventListener('click', () => hostPost({ command: 'minimize' }))
 $('win-max').addEventListener('click', () => hostPost({ command: 'maximize' }))
 $('win-close').addEventListener('click', () => hostPost({ command: 'close' }))
@@ -1435,7 +2745,7 @@ window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     closeFontMenu()
     cancelConfirm()
-    $('tab-menu').hidden = true
+    hideMenus()
   }
   if (!hostApi && event.ctrlKey && !event.altKey) {
     const key = event.key.toLowerCase()
@@ -1456,17 +2766,25 @@ window.addEventListener('keydown', (event) => {
 })
 
 let scrollTimer = 0
-els.stage.addEventListener('scroll', () => {
+els.stage.addEventListener('scroll', (event) => {
+  const scroller = event.target
+  if (!scroller.classList?.contains('pane-scroll')) return
   if (restoring) return
-  userScrolled = true
-  if (!state.currentId) return
-  state.scroll[state.currentId] = els.stage.scrollTop
+  const pane = active.panes.find((item) => item.id === scroller.closest('.sheet')?.dataset.pane)
+  if (!pane?.entryId) return
+  userScrolledPanes.add(pane.id)
+  const map = active.mode === 'favorites' ? active.favoriteScroll : active.scroll
+  map[pane.entryId] = scroller.scrollTop
   clearTimeout(scrollTimer)
   scrollTimer = setTimeout(saveLists, 400)
-}, { passive: true })
+}, { capture: true, passive: true })
 
 bindReorder()
-reader.clear()
+syncPanes()
+mountOverlayScroll(els.list, els.rail, 'y')
+mountOverlayScroll(els.stage, $('stage-wrap'), 'y')
+bindDocScroll()
+activeView()?.reader.clear()
 armWatch()
 document.addEventListener('visibilitychange', () => {
   armWatch()
@@ -1507,7 +2825,12 @@ function cleanTab(tab) {
     if (!tab.playlist.includes(id)) delete tab.scroll[id]
   }
   if (!state.entries.has(tab.selectedId)) tab.selectedId = tab.playlist[0] || null
-  if (!state.entries.has(tab.currentId)) tab.currentId = tab.mode === 'favorites' ? null : tab.selectedId
+  tab.panes = (tab.panes || []).filter((pane) => !pane.entryId || state.entries.has(pane.entryId))
+  if (!tab.panes.length) tab.panes = [{ id: crypto.randomUUID(), entryId: null, width: 0, x: null }]
+  if (!tab.panes.some((pane) => pane.id === tab.activePaneId)) tab.activePaneId = tab.panes[0].id
+  const pane = tab.panes.find((item) => item.id === tab.activePaneId) || tab.panes[0]
+  if (!pane.entryId && tab.mode !== 'favorites' && state.entries.has(tab.selectedId)) pane.entryId = tab.selectedId
+  tab.currentId = pane.entryId
   const seen = {}
   for (const [id, paths] of Object.entries(tab.seen || {})) {
     if (state.roots.has(id) && Array.isArray(paths) && paths.length) seen[id] = paths
@@ -1542,7 +2865,14 @@ function renderTabs() {
   add.id = 'tab-add'
   add.setAttribute('aria-label', t('tabAdd'))
   add.textContent = '+'
-  bar.append(add)
+  const drop = document.createElement('button')
+  drop.type = 'button'
+  drop.id = 'tab-drop'
+  drop.setAttribute('aria-haspopup', 'menu')
+  drop.setAttribute('aria-expanded', $('app-menu').hidden ? 'false' : 'true')
+  drop.setAttribute('aria-label', t('tabMenu'))
+  drop.innerHTML = ICONS.chevron
+  bar.append(add, drop)
   $('tab-duplicate').textContent = t('tabDuplicate')
   $('tab-close-menu').textContent = t('tabCloseMenu')
   $('win-min').setAttribute('aria-label', t('winMin'))
@@ -1561,11 +2891,7 @@ async function activateTab(id) {
   diskObserver = null
   renderTabs()
   saveLists()
-  if (active.currentId && state.entries.has(active.currentId)) await openEntry(active.currentId, { keepScroll: true })
-  else {
-    reader.clear()
-    renderList()
-  }
+  await presentPanes()
   refreshFolders()
 }
 
@@ -1584,7 +2910,8 @@ async function closeTab(id) {
     state.tabs = [fresh]
     active = fresh
     state.activeTabId = fresh.id
-    reader.clear()
+    syncPanes()
+    activeView()?.reader.clear()
     renderTabs()
     renderList()
     await saveLists()
@@ -1598,11 +2925,7 @@ async function closeTab(id) {
     active = neighbor
     state.activeTabId = neighbor.id
     renderTabs()
-    if (active.currentId && state.entries.has(active.currentId)) await openEntry(active.currentId, { keepScroll: true })
-    else {
-      reader.clear()
-      renderList()
-    }
+    await presentPanes()
   } else {
     renderTabs()
   }
@@ -1612,12 +2935,16 @@ async function closeTab(id) {
 
 function duplicateTab(id) {
   const tab = state.tabs.find((item) => item.id === id) || active
+  const panes = tab.panes.map((pane) => ({ ...pane, id: crypto.randomUUID() }))
+  const activeIndex = Math.max(0, tab.panes.findIndex((pane) => pane.id === tab.activePaneId))
   const copy = blankTab({
     ...tab,
     id: undefined,
     name: t('tabCopy', { name: tabLabel(tab) }),
     nameLocked: true,
     playlist: tab.playlist.slice(),
+    panes,
+    activePaneId: panes[activeIndex].id,
     scroll: { ...tab.scroll },
     favoriteScroll: { ...tab.favoriteScroll },
     seen: { ...tab.seen },
@@ -1644,6 +2971,7 @@ function cycleTabs(delta) {
 let menuTab = null
 function showTabMenu(id, x, y) {
   menuTab = id
+  hideMenus()
   const menu = $('tab-menu')
   menu.hidden = false
   menu.style.left = `${x}px`
@@ -1724,7 +3052,7 @@ async function applyRebind(rootId, handle) {
   if (reconnectRootId === root.id) reconnectRootId = null
   await refreshPermission()
   const entry = state.entries.get(state.currentId)
-  if (entry?.rootKey === rootId && els.perm.hidden) await openEntry(state.currentId, { keepScroll: true })
+  if (entry?.rootKey === rootId && els.perm.hidden) await presentPanes()
   else renderList()
 }
 
@@ -1751,7 +3079,7 @@ async function acceptPick(handle) {
     if (reconnectRootId === root.id) reconnectRootId = null
     hostPost({ command: 'bind', rootId: root.id })
     await refreshPermission()
-    if (state.currentId) await openEntry(state.currentId, { keepScroll: true })
+    if (active.panes.some((pane) => pane.entryId)) await presentPanes()
     return
   }
   await appendDirectory(handle)
@@ -1868,12 +3196,13 @@ async function boot() {
   }
   await refreshPermission()
   if (reconnectRootId) markReconnect(state.roots.get(reconnectRootId))
-  if (state.currentId && els.perm.hidden) await openEntry(state.currentId, { keepScroll: true })
-  else if (!state.currentId) reader.clear()
+  if (els.perm.hidden) await presentPanes()
+  else syncPanes()
   await saveLists()
   refreshFolders()
 }
 
 boot().catch(() => {
-  reader.fail(t('loadFail'))
+  syncPanes()
+  activeView()?.reader.fail(t('loadFail'))
 })

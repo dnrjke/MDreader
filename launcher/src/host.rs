@@ -291,10 +291,25 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
     }
 }
 
+fn saved_theme() -> String {
+    fs::read_to_string(theme_file()).unwrap_or_default().trim().to_string()
+}
+
+fn theme_night(theme: &str) -> bool {
+    matches!(theme, "gray" | "dim" | "dark")
+}
+
 fn apply_caption_theme(hwnd: HWND) {
-    let dark = fs::read_to_string(theme_file()).ok().as_deref() == Some("dark");
+    let theme = saved_theme();
+    let dark = theme_night(&theme);
     let immersive: i32 = if dark { 1 } else { 0 };
-    let color: u32 = if dark { 0x00141414 } else { 0x00e8eaec };
+    let color: u32 = match theme.as_str() {
+        "sepia" => 0x00dceaf3,
+        "gray" => 0x00403e3e,
+        "dim" => 0x0028211c,
+        "dark" => 0x00141414,
+        _ => 0x00e8eaec,
+    };
     unsafe {
         let _ = DwmSetWindowAttribute(hwnd, 20, &immersive as *const i32 as *const _, 4);
         let _ = DwmSetWindowAttribute(hwnd, 34, &color as *const u32 as *const _, 4);
@@ -473,7 +488,7 @@ fn on_message(hwnd: HWND, args: &ICoreWebView2WebMessageReceivedEventArgs) -> wi
         }
         "theme" => {
             let value = message.get("value").and_then(|item| item.as_str()).unwrap_or("light");
-            if value == "dark" || value == "light" {
+            if matches!(value, "light" | "sepia" | "gray" | "dim" | "dark") {
                 let _ = fs::write(theme_file(), value);
                 apply_caption_theme(hwnd);
             }
@@ -588,7 +603,13 @@ fn open_external(uri: &str) {
 }
 
 fn theme_color() -> (u8, u8, u8) {
-    if fs::read_to_string(theme_file()).ok().as_deref() == Some("dark") { (12, 12, 12) } else { (231, 229, 228) }
+    match saved_theme().as_str() {
+        "sepia" => (239, 230, 210),
+        "gray" => (69, 69, 71),
+        "dim" => (28, 33, 40),
+        "dark" => (12, 12, 12),
+        _ => (231, 229, 228),
+    }
 }
 
 fn take_pwstr(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> String {
