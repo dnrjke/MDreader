@@ -108,16 +108,20 @@
     <div id="app">
       <aside id="rail">
         <div class="rail-top">
-          <button type="button" id="settings-toggle" aria-expanded="true" title="Hide settings">
+          <button type="button" id="rail-fold" class="rail-arrow" aria-label="Hide list">
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
               <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3.5 10 8 5.5 12.5 10"/>
             </svg>
           </button>
           <button type="button" id="rail-grip" class="move-pill" aria-label="List pane"></button>
+          <button type="button" id="settings-toggle" aria-expanded="true" title="Hide settings">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3.5 10 8 5.5 12.5 10"/>
+            </svg>
+          </button>
         </div>
         <div class="rail-head">
           <div id="head-normal" class="head-row">
-            <h1 id="rail-title">List</h1>
             <div class="head-actions">
               <button type="button" id="close-beside-list" class="text-btn" hidden>Close beside</button>
               <button type="button" id="copy-docs" class="text-btn" title="Copy the documents in the list to the clipboard">Copy</button>
@@ -181,6 +185,11 @@
         aria-valuenow="280"
       ></div>
       <div id="stage-wrap">
+        <button type="button" id="rail-reveal" class="rail-arrow" aria-label="Show list">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3.5 10 8 5.5 12.5 10"/>
+          </svg>
+        </button>
         <div id="doc-scroll" aria-hidden="true">
           <div id="doc-scroll-thumb"></div>
         </div>

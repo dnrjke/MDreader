@@ -551,10 +551,11 @@ html[data-rail="right"] #rail {
 .rail-top {
   display: grid;
   grid-template-columns: 28px 1fr 28px;
-  align-items: center;
+  align-items: start;
   height: 28px;
-  margin-top: 6px;
+  margin-top: 8px;
   padding: 0 8px;
+  flex: none;
 }
 
 .rail-top #rail-grip {
@@ -563,11 +564,11 @@ html[data-rail="right"] #rail {
   margin: 0;
 }
 
-#settings-toggle {
-  grid-column: 3;
-  justify-self: end;
-  width: 22px;
-  height: 22px;
+#rail-fold,
+#settings-toggle,
+#rail-reveal {
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -577,18 +578,48 @@ html[data-rail="right"] #rail {
   place-items: center;
 }
 
-#settings-toggle:hover { background: var(--hover); color: var(--ink); }
-#settings-toggle svg { display: block; transition: transform 120ms ease; }
+#rail-fold { grid-column: 1; justify-self: start; }
+#settings-toggle { grid-column: 3; justify-self: end; }
+
+#rail-fold:hover,
+#settings-toggle:hover,
+#rail-reveal:hover { background: var(--hover); color: var(--ink); }
+
+.rail-arrow svg,
+#settings-toggle svg { display: block; }
+
+.rail-arrow svg { transform: rotate(-90deg); }
+html[data-rail="right"] .rail-arrow svg { transform: rotate(90deg); }
+#rail-reveal svg { transform: rotate(-90deg); }
+
+#settings-toggle svg { transition: transform 120ms ease; }
 html[data-settings="false"] #settings-toggle svg { transform: rotate(180deg); }
 html[data-settings="false"] .rail-actions,
 html[data-settings="false"] .font-row { display: none; }
+
+#rail-reveal {
+  position: absolute;
+  z-index: 8;
+  top: 8px;
+  right: 10px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+html[data-rail-open="false"] #stage-wrap.list-hot #rail-reveal,
+html[data-rail-open="false"] #rail-reveal:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+html.is-immersed #rail-reveal { display: none; }
 
 button,
 .title,
 .drawer-name,
 .pill-title,
-.tab-name,
-#rail-title {
+.tab-name {
   -webkit-user-drag: none;
   user-select: none;
 }
@@ -616,7 +647,9 @@ button,
 
 .move-pill:hover::before { background: var(--accent); }
 
-.rail-head { padding: 10px 12px 8px; }
+.rail-head { padding: 6px 12px 8px; }
+
+#head-normal { justify-content: flex-end; }
 
 .head-row {
   display: flex;
@@ -1591,6 +1624,11 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     opacity: 1;
     pointer-events: auto;
     transition: none;
+  }
+
+  html[data-rail-open="false"] #rail-reveal {
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 

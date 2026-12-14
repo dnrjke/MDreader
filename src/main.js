@@ -51,7 +51,6 @@ const els = {
   tabFavorites: $('tab-favorites'),
   lang: $('lang'),
   theme: $('theme'),
-  railTitle: $('rail-title'),
   clearNote: $('clear-note'),
   fontKicker: $('font-kicker'),
   labelPlaylist: $('label-playlist'),
@@ -397,6 +396,7 @@ function placeDocScroll(reveal) {
 let immersedId = null
 let immerseBackup = null
 let pillMenuPane = null
+let readMenuPane = null
 
 function immersedPane() {
   return immersedId ? active.panes.find((pane) => pane.id === immersedId) : null
@@ -1625,14 +1625,15 @@ async function retargetWatch(entry) {
   }
 }
 
-function neighborId(delta) {
+function neighborId(delta, paneId) {
   const ids = activeIds().filter((id) => state.entries.has(id))
   if (!ids.length) return null
+  const focus = (paneId && active.panes.find((pane) => pane.id === paneId)) || activePane()
   const blocked = new Set(active.panes
-    .filter((pane) => pane.id !== active.activePaneId)
+    .filter((pane) => pane.id !== focus?.id)
     .map((pane) => pane.entryId)
     .filter(Boolean))
-  let index = ids.indexOf(activePane()?.entryId)
+  let index = ids.indexOf(focus?.entryId)
   if (index < 0) index = delta > 0 ? -1 : ids.length
   for (let cursor = index + delta; cursor >= 0 && cursor < ids.length; cursor += delta) {
     if (!blocked.has(ids[cursor])) return ids[cursor]
@@ -1647,8 +1648,8 @@ function paintPager() {
   els.pagerNext.disabled = next
   const menuPrev = $('menu-prev')
   const menuNext = $('menu-next')
-  if (menuPrev) menuPrev.disabled = prev
-  if (menuNext) menuNext.disabled = next
+  if (menuPrev) menuPrev.disabled = !neighborId(-1, readMenuPane)
+  if (menuNext) menuNext.disabled = !neighborId(1, readMenuPane)
   paintBesideClose()
 }
 
@@ -2111,7 +2112,6 @@ function applyLanguage() {
   els.lang.title = t('langTitle')
   els.lang.setAttribute('aria-label', t('langLabel'))
   paintTheme()
-  els.railTitle.textContent = t('railTitle')
   els.copyDocs.textContent = t('copy')
   els.copyDocs.title = t('copyTitle')
   els.clear.textContent = t('clear')
@@ -2298,6 +2298,12 @@ function paintReadChrome() {
   toggle.setAttribute('aria-label', listLabel)
   toggle.setAttribute('aria-pressed', open ? 'true' : 'false')
   $('menu-list').textContent = listLabel
+  const fold = $('rail-fold')
+  fold.title = t('listClose')
+  fold.setAttribute('aria-label', t('listClose'))
+  const reveal = $('rail-reveal')
+  reveal.title = t('listOpen')
+  reveal.setAttribute('aria-label', t('listOpen'))
   els.pagerPrev.title = t('prevName')
   els.pagerNext.title = t('nextName')
   els.pagerPrev.setAttribute('aria-label', t('prevName'))
@@ -2319,6 +2325,7 @@ function paintReadChrome() {
 
 function toggleList() {
   layoutApi.toggleRail()
+  if (layoutApi.layout.railOpen !== false) $('stage-wrap').classList.remove('list-hot')
   layoutFrames()
   paintReadChrome()
 }
@@ -2511,19 +2518,22 @@ $('menu-list').addEventListener('click', () => {
   $('read-menu').hidden = true
   toggleList()
 })
-$('menu-prev').addEventListener('click', () => {
+function stepFromMenu(delta) {
   $('read-menu').hidden = true
-  step(-1)
-})
-$('menu-next').addEventListener('click', () => {
-  $('read-menu').hidden = true
-  step(1)
-})
+  if (readMenuPane) activatePane(readMenuPane)
+  step(delta)
+}
+$('menu-prev').addEventListener('click', () => stepFromMenu(-1))
+$('menu-next').addEventListener('click', () => stepFromMenu(1))
 $('read-menu').addEventListener('contextmenu', (event) => event.preventDefault())
 const stageWrap = $('stage-wrap')
 let chromeTimer = 0
+let listHotTimer = 0
 function showChrome(on) {
   stageWrap.classList.toggle('chrome-hot', on)
+}
+function showListHot(on) {
+  stageWrap.classList.toggle('list-hot', on)
 }
 stageWrap.addEventListener('pointermove', (event) => {
   const top = event.clientY - stageWrap.getBoundingClientRect().top
@@ -2535,10 +2545,21 @@ stageWrap.addEventListener('pointermove', (event) => {
     clearTimeout(chromeTimer)
     chromeTimer = setTimeout(() => showChrome(false), 320)
   }
+  const railClosed = document.documentElement.dataset.railOpen === 'false' && !document.documentElement.classList.contains('is-immersed')
+  const inBand = event.clientY < titleScrollBottom(event.clientX) || event.target.closest('#rail-reveal')
+  if (railClosed && inBand) {
+    clearTimeout(listHotTimer)
+    showListHot(true)
+  } else if (stageWrap.classList.contains('list-hot')) {
+    clearTimeout(listHotTimer)
+    listHotTimer = setTimeout(() => showListHot(false), 320)
+  }
 })
 stageWrap.addEventListener('pointerleave', () => {
   clearTimeout(chromeTimer)
   chromeTimer = setTimeout(() => showChrome(false), 320)
+  clearTimeout(listHotTimer)
+  listHotTimer = setTimeout(() => showListHot(false), 320)
 })
 window.addEventListener('resize', () => layoutFrames())
 let listMenuId = null
@@ -2801,6 +2822,8 @@ els.stage.addEventListener('contextmenu', (event) => {
     return
   }
   event.preventDefault()
+  const sheet = event.target.closest('.sheet')
+  readMenuPane = sheet && !sheet.classList.contains('is-parked') ? sheet.dataset.pane : null
   showReadMenu(event.clientX, event.clientY)
 })
 $('pill-menu').addEventListener('contextmenu', (event) => event.preventDefault())
@@ -2862,8 +2885,10 @@ $('win-min').addEventListener('click', () => hostPost({ command: 'minimize' }))
 $('win-max').addEventListener('click', () => hostPost({ command: 'maximize' }))
 $('win-close').addEventListener('click', () => hostPost({ command: 'close' }))
 $('settings-toggle').addEventListener('click', toggleSettings)
+$('rail-fold').addEventListener('click', toggleList)
+$('rail-reveal').addEventListener('click', toggleList)
 document.addEventListener('dragstart', (event) => {
-  if (event.target.closest('button, .title, .drawer-name, .pill-title, .tab-name, #rail-title')) event.preventDefault()
+  if (event.target.closest('button, .title, .drawer-name, .pill-title, .tab-name')) event.preventDefault()
 })
 els.copyDocs.addEventListener('click', copyOpenDocuments)
 els.clear.addEventListener('click', askClear)
